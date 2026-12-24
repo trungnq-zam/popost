@@ -1,9 +1,9 @@
 /** `rk <command>`: the remake toolkit around popost. Phase 0 of the roadmap: doctor, env, setup, quote, animatic. */
 import { resolve } from 'node:path';
 import { ocrAdapter } from './adapters';
-import { readFileSync } from 'node:fs';
 import { analyze } from './analyze';
-import { todosLeft } from './draft';
+import { plan, type Tier } from './plan';
+import { todoReport } from './todo';
 import { animatic } from './animatic';
 import { doctor, formatDoctor } from './doctor';
 import { runPopost, type Runner } from './popost';
@@ -31,8 +31,10 @@ usage: rk <command> [options]
                                   chi phí remake ở 3 mức (0 đồng / tiết kiệm / cao cấp) theo giá model hiện tại; không tốn phí
   analyze <video|link> [--dir DIR] [--max-credits N] [--json]
                                   đọc video mẫu (chỉ phần miễn phí nếu không có --max-credits), viết bản nháp elements và ANALYZE.md
-  todo <ref-dir|elements.json> [--json]
-                                  các chỗ TODO còn lại trong elements.json (exit 1 khi còn): cổng chặn trước template save
+  todo [work-dir|ref-dir|file.json] [--json]
+                                  chỗ còn giữ chỗ: TODO trong elements.json / fill.json, scene khởi đầu chưa thiết kế (exit 1 khi còn)
+  plan [work-dir] [--tier free|budget|premium] [--name N] [--template DIR] [--model ID] [--json]
+                                  từ bản đọc đã hoàn tất: template save, fill.draft.json, scene khởi đầu, PLAN.md (không tốn phí)
   animatic [work-dir] [--template DIR] [--fill FILE] [--project DIR] [--out FILE] [--json]
                                   bản nháp trước khi có clip thật: clip giữ chỗ cho mọi footage còn thiếu, fill, render
   --version                       phiên bản rk
@@ -118,15 +120,23 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     return r.code;
   }
   if (cmd === 'todo') {
-    const target = words[0];
-    if (!target) {
-      io.err('rk todo: cần thư mục ref hoặc file elements.json\n');
+    const target = words[0] ?? '.';
+    const r = todoReport(target);
+    print(r, r.ok ? `rk todo: không còn TODO (${r.checked.length} file đã xem)\n` : [`rk todo: còn ${r.left.length} chỗ`, ...r.left.map((l) => `  ${l}`)].join('\n') + '\n');
+    return r.ok ? 0 : 1;
+  }
+  if (cmd === 'plan') {
+    const tier = opt(flags.tier) ?? 'budget';
+    if (!['free', 'budget', 'premium'].includes(tier)) {
+      io.err('rk plan: --tier là free, budget hoặc premium\n');
       return 2;
     }
-    const file = target.endsWith('.json') ? resolve(target) : resolve(target, 'elements.json');
-    const left = todosLeft(JSON.parse(readFileSync(file, 'utf8')) as unknown);
-    print({ ok: left.length === 0, file, left }, left.length ? [`rk todo: còn ${left.length} chỗ TODO trong ${file}`, ...left.map((l) => `  ${l}`)].join('\n') + '\n' : `rk todo: ${file} không còn TODO\n`);
-    return left.length ? 1 : 0;
+    const r = await plan(io.run, io.env, { dir: words[0] ?? '.', tier: tier as Tier, name: opt(flags.name), template: opt(flags.template), model: opt(flags.model) });
+    const text = r.ok
+      ? [`rk plan: mức ${r.tier}, ${r.clips} clip, ${r.scenes} scene khởi đầu, ${r.captions} dòng chữ cần viết`, ...(r.files ?? []).map((f) => `  ${f}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n'
+      : [`rk plan: ${r.error}`, ...(r.left ?? []).map((l) => `  ${l}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n';
+    print(r, text);
+    return r.code;
   }
   if (cmd === 'animatic') {
     const dir = resolve(words[0] ?? '.');
