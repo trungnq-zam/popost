@@ -93,7 +93,8 @@ describe('the TikTok connector against a stand-in of the documented API', () => 
     const it1 = item(folder);
     let savedId: string | undefined;
     const out = await tiktokConnector({ base: mock.base, token: { accessToken: 'good-token' } }).send(it1, join(folder, 'final-tiktok.mp4'), () => (savedId = it1.publishId));
-    expect(out).toEqual({ state: 'inbox', publishId: 'v_pub_123' });
+    // a draft in the inbox cannot carry is_aigc: the label is the creator's to turn on in the app
+    expect(out).toEqual({ state: 'inbox', publishId: 'v_pub_123', aiLabel: 'manual' });
     expect(savedId).toBe('v_pub_123');
     const init = mock.requests.find((r) => r.path === '/v2/post/publish/inbox/video/init/');
     expect(JSON.parse(init?.body.toString() ?? '{}')).toEqual({ source_info: { source: 'FILE_UPLOAD', video_size: 1_234_567, chunk_size: 1_234_567, total_chunk_count: 1 } });
@@ -111,7 +112,7 @@ describe('the TikTok connector against a stand-in of the documented API', () => 
     const refused = await tiktokConnector(client).send(item(folder, { mode: 'direct', privacy: 'FOLLOWER_OF_CREATOR' }), join(folder, 'final-tiktok.mp4'), () => undefined);
     expect(refused).toMatchObject({ state: 'failed', retryable: false });
     const it2 = item(folder, { mode: 'direct', privacy: 'PUBLIC_TO_EVERYONE' });
-    expect(await tiktokConnector(client).send(it2, join(folder, 'final-tiktok.mp4'), () => undefined)).toEqual({ state: 'sent', publishId: 'v_pub_123' });
+    expect(await tiktokConnector(client).send(it2, join(folder, 'final-tiktok.mp4'), () => undefined)).toEqual({ state: 'sent', publishId: 'v_pub_123', aiLabel: 'api' });
     const init = JSON.parse(mock.requests.find((r) => r.path === '/v2/post/publish/video/init/')?.body.toString() ?? '{}') as { post_info: Record<string, unknown> };
     expect(init.post_info).toMatchObject({ privacy_level: 'PUBLIC_TO_EVERYONE', is_aigc: true, disable_duet: true, disable_stitch: true, brand_content_toggle: false });
     // the follow-up only asks for the status: no second init

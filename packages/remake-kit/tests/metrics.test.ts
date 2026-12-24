@@ -72,7 +72,7 @@ describe('the store', () => {
     addManual(work, 'tiktok-a-1', { views: 6000, likes: 500, comments: 50, shares: 50, followers: 1000, at: after(7) });
     const rows = metricsRows(readQueue(work), readMetrics(work), new Date(after(7, 2)));
     expect(rows.map((r) => r.id)).toEqual(['tiktok-a-1', 'reels-a-2']);
-    expect(rows[0]).toMatchObject({ day: 7, postId: '7300000000000000001', due: false, via: 'tiktok', lastAgeHours: 2, followers: 1000 });
+    expect(rows[0]).toMatchObject({ day: 7, postId: '7300000000000000001', due: false, via: 'api', lastAgeHours: 2, followers: 1000 });
     expect(rows[0]?.engagement).toBeCloseTo(0.1);
     expect(rows[0]?.index).toBeCloseTo(1.5);
     expect(rows[1]).toMatchObject({ due: true, via: 'manual' });
@@ -127,7 +127,7 @@ describe('rk metrics fetch against a stand-in of the Display API', () => {
     });
     const { work } = queue();
     const now = new Date(after(7));
-    const r = await fetchMetrics(work, { base: mock.base, token: { accessToken: 'good-token' } }, now);
+    const r = await fetchMetrics(work, { tiktok: { base: mock.base, token: { accessToken: 'good-token' } } }, now);
     expect(r.linked).toEqual([{ id: 'tiktok-a-2', postId: '7300000000000000002' }]);
     expect(r.read).toEqual([{ id: 'tiktok-a-1', views: 6000 }, { id: 'tiktok-a-2', views: 1500 }]);
     expect(r.unlinked).toEqual(['tiktok-a-4']);
@@ -147,14 +147,14 @@ describe('rk metrics fetch against a stand-in of the Display API', () => {
     expect(info?.body.length).toBe(0);
     expect(info?.headers['content-type']).toBeUndefined();
     // a second fetch within the hour keeps one reading
-    await fetchMetrics(work, { base: mock.base, token: { accessToken: 'good-token' } }, new Date(after(7, 0.5)));
+    await fetchMetrics(work, { tiktok: { base: mock.base, token: { accessToken: 'good-token' } } }, new Date(after(7, 0.5)));
     expect(readMetrics(work).posts['tiktok-a-1']?.snapshots.length).toBe(1);
   });
 
   it('live: without the user.info.stats scope the readings still count, with a note; a video TikTok does not return is listed', async () => {
     mock = await startMock({ userInfoError: 'scope_not_authorized', videos: [{ id: '7300000000000000001', create_time: 1_797_498_000, view_count: 42 }] });
     const { work } = postedWork([{ id: 'a', postIds: ['7300000000000000001'] }, { id: 'b', postIds: ['7300000000000000003'] }]);
-    const r = await fetchMetrics(work, { base: mock.base, token: { accessToken: 'good-token' } }, new Date(after(1)));
+    const r = await fetchMetrics(work, { tiktok: { base: mock.base, token: { accessToken: 'good-token' } } }, new Date(after(1)));
     expect(r.read).toEqual([{ id: 'a', views: 42 }]);
     expect(r.missing).toEqual(['b']);
     expect(r.notes[0]).toContain('scope_not_authorized');
@@ -165,7 +165,7 @@ describe('rk metrics fetch against a stand-in of the Display API', () => {
     mock = await startMock({ tokens: ['other'], followers: 10, videos: [{ id: '7300000000000000001', create_time: 1_797_498_000, view_count: 7 }] });
     const { work } = postedWork([{ id: 'a', postIds: ['7300000000000000001'] }]);
     const saved: string[] = [];
-    const r = await fetchMetrics(work, { base: mock.base, token: { accessToken: 'expired', refreshToken: 'refresh-1' }, clientKey: 'k', clientSecret: 's', onToken: (t) => saved.push(t.refreshToken ?? '') });
+    const r = await fetchMetrics(work, { tiktok: { base: mock.base, token: { accessToken: 'expired', refreshToken: 'refresh-1' }, clientKey: 'k', clientSecret: 's', onToken: (t) => saved.push(t.refreshToken ?? '') } });
     expect(r.read).toEqual([{ id: 'a', views: 7 }]);
     expect(saved).toEqual(['refresh-2']);
     expect(JSON.parse(readFileSync(metricsFile(work), 'utf8')).posts.a.snapshots[0].followers).toBe(10);

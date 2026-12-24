@@ -12,6 +12,7 @@
  * estimates to preview against, overridable with --safe. Platforms publish official safe zones mainly for ads.
  */
 import { execFile } from 'node:child_process';
+import { C2PA_FIX, detectC2pa, signVideo, type Credentials, type Exec } from './c2pa';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -147,6 +148,10 @@ export interface ExportOptions {
   readonly out?: string;
   readonly cover?: number;
   readonly safe?: readonly number[];
+  /** false: no Content Credentials (rk export --no-c2pa) */
+  readonly c2pa?: boolean;
+  /** runs c2patool (tests pass a stand-in) */
+  readonly exec?: Exec;
 }
 
 export interface PlatformResult {
@@ -163,6 +168,7 @@ export interface ExportResult {
   readonly video?: { readonly width: number; readonly height: number; readonly fps: number; readonly seconds: number };
   readonly platforms?: readonly PlatformResult[];
   readonly shared?: readonly Check[];
+  readonly c2pa?: { readonly signed: boolean; readonly credentials?: Credentials };
 }
 
 export const exportVideo = async (run: Runner, env: NodeJS.ProcessEnv, o: ExportOptions): Promise<ExportResult> => {
@@ -190,6 +196,25 @@ export const exportVideo = async (run: Runner, env: NodeJS.ProcessEnv, o: Export
   const assets = join(project, 'assets');
   const generated = existsSync(assets) ? readdirSync(assets).filter((f) => f.endsWith('.material.json')).length : 0;
   if (generated) shared.push({ level: 'warning', id: 'ai-label', message: `${generated} clip sinh bằng AI: bật nhãn nội dung AI khi đăng (TikTok "AI-generated", YouTube "altered or synthetic content", Meta "AI info")` });
+
+  // Content Credentials: the copies every platform gets carry a C2PA manifest declaring the generative AI in them
+  let source = video;
+  let c2pa: ExportResult['c2pa'];
+  if (generated && o.c2pa !== false) {
+    const tool = await detectC2pa(env, o.exec);
+    if (!tool.tool) {
+      shared.push({ level: 'warning', id: 'c2pa', message: `chưa gắn Content Credentials (C2PA) cho video có clip AI: ${C2PA_FIX}. TikTok và Meta đọc C2PA để tự gắn nhãn AI` });
+      c2pa = { signed: false };
+    } else {
+      const signedPath = join(mkdtempSync(join(tmpdir(), 'rk-c2pa-out-')), basename(video));
+      const s = await signVideo(env, video, signedPath, o.exec);
+      if (s.ok) {
+        source = signedPath;
+        shared.push({ level: 'note', id: 'c2pa', message: `đã gắn Content Credentials (C2PA): tổ hợp có thành phần AI tạo sinh (IPTC compositeSynthetic)${s.credentials?.trusted ? '' : '; ký bằng chứng chỉ thử của c2patool nên trình kiểm báo người ký chưa được tin cậy (khoá riêng: cấu hình của c2patool)'}` });
+      } else shared.push({ level: 'warning', id: 'c2pa', message: `không gắn được C2PA: ${s.error}` });
+      c2pa = { signed: s.ok, ...(s.credentials ? { credentials: s.credentials } : {}) };
+    }
+  }
 
   // the text on the rendered frames, read once for every platform
   let cues: TextCue[] = [];
@@ -231,7 +256,7 @@ export const exportVideo = async (run: Runner, env: NodeJS.ProcessEnv, o: Export
     if (cues.length) checks.push(...unsafeLines(cues, safeArea(o.safe ?? preset.safe), fps));
     const files: string[] = [];
     const name = `${basename(video, '.mp4')}-${preset.id}.mp4`;
-    copyFileSync(video, join(folder, name));
+    copyFileSync(source, join(folder, name));
     files.push(name);
     const cover = await exec(ffmpeg, ['-v', 'error', '-y', '-ss', String(coverAt), '-i', video, '-frames:v', '1', '-q:v', '2', join(folder, 'cover.jpg')]);
     if (cover.code === 0) files.push('cover.jpg');
@@ -243,12 +268,12 @@ export const exportVideo = async (run: Runner, env: NodeJS.ProcessEnv, o: Export
     const all = [...shared, ...checks];
     writeFileSync(join(folder, 'post.md'), postMarkdown(preset, all, seconds));
     files.push('post.md');
-    writeFileSync(join(folder, 'checks.json'), JSON.stringify({ platform: preset.id, video: { width, height, fps, seconds }, safe: o.safe ?? preset.safe, checks: all }, null, 2));
+    writeFileSync(join(folder, 'checks.json'), JSON.stringify({ platform: preset.id, video: { width, height, fps, seconds }, safe: o.safe ?? preset.safe, checks: all, ...(c2pa ? { c2pa } : {}) }, null, 2));
     files.push('checks.json');
     results.push({ platform: preset.id, folder, checks, files });
   }
   const errors = [...shared, ...results.flatMap((r) => r.checks)].some((c) => c.level === 'error');
-  return { ok: !errors, code: errors ? 1 : 0, video: { width, height, fps, seconds }, platforms: results, shared };
+  return { ok: !errors, code: errors ? 1 : 0, video: { width, height, fps, seconds }, platforms: results, shared, ...(c2pa ? { c2pa } : {}) };
 };
 
 export const postMarkdown = (preset: Preset, checks: readonly Check[], seconds: number): string => {
