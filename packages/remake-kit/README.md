@@ -30,6 +30,8 @@ Biến môi trường:
 | `rk env` | in `export POPOST_OCR_CMD=...` cho adapter đã build |
 | `rk setup [--yes]` | chuẩn bị trình đọc chữ Vision và bộ nghe lời thoại cục bộ (`popost video transcriber prepare --light`, khoảng 160 MB); không có `--yes` thì chỉ nói sẽ làm gì |
 | `rk quote <template-dir> [--model ID]` | chi phí ở 3 mức (0 đồng / tiết kiệm / cao cấp) từ giá trực tiếp của `popost video generate --models` và số dư tài khoản; không sinh, không tốn phí |
+| `rk analyze <video\|link> [--dir DIR] [--max-credits N]` | đọc video mẫu vào thư mục làm việc chỉ bằng phần miễn phí (trình đọc chữ và bộ nghe cục bộ, bỏ phân tích âm thanh trả phí), chạy `replication init`, viết `ref/elements.draft.json` (thời gian, kiểu cắt, màu nền, các dòng chữ chèn lên hình đã lọc khỏi chữ giao diện) và `ANALYZE.md` (tóm tắt, ước tính thô 3 mức, việc tiếp theo). Link mạng xã hội: chỉ báo giá (`link quote`), không tự đọc vì tốn credits |
+| `rk todo <ref\|elements.json>` | liệt kê các chỗ `TODO` còn lại trong elements.json, exit 1 khi còn: cổng chặn trước `template save` (vì `popost video elements check` vẫn cho qua bản nháp chưa sửa, chỉ cảnh báo) |
 | `rk animatic [work-dir]` | bản nháp trước khi có clip thật: clip giữ chỗ có ghi chú cho mọi footage fill.json nhắc tới mà project chưa có, rồi `template fill` và `render`; ghi lại các clip giữ chỗ trong `project/.rk/placeholders.json` |
 
 Mọi lệnh có `--json` để agent đọc. `rk quote` đọc lớp nội dung của bản đọc video mẫu (`elements.json` lưu trong template):
