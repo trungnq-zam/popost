@@ -1,7 +1,8 @@
 /**
  * A stand-in for open.tiktokapis.com that answers as the Content Posting API documents (read 2026-12-24): the error
  * envelope { data, error: { code, message, log_id } }, the inbox and direct init, the chunked PUT with Content-Range
- * (206 then 201), the status fetch, and the form-encoded token refresh. It records every request for the tests.
+ * (206 then 201), the status fetch, and the form-encoded token refresh; and the Display API's video query (at most 20
+ * ids, `fields` in the query string) and user info. It records every request for the tests.
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,11 +15,16 @@ export interface MockOptions {
   statuses?: { status: string; fail_reason?: string; publicaly_available_post_id?: string[] }[];
   /** an error code the init answers with (HTTP status beside it) */
   initError?: { code: string; http: number };
+  /** the creator's videos the video query knows */
+  videos?: { id: string; create_time: number; view_count: number; like_count?: number; comment_count?: number; share_count?: number }[];
+  followers?: number;
+  /** an error code the user info answers with (scope_not_authorized when user.info.stats was not granted) */
+  userInfoError?: string;
 }
 
 export interface Mock {
   readonly base: string;
-  readonly requests: { method: string; path: string; headers: IncomingMessage['headers']; body: Buffer }[];
+  readonly requests: { method: string; path: string; url: string; headers: IncomingMessage['headers']; body: Buffer }[];
   readonly received: () => number;
   close(): Promise<void>;
 }
@@ -40,7 +46,7 @@ export const startMock = async (o: MockOptions = {}): Promise<Mock> => {
   const server: Server = createServer(async (req, res) => {
     const b = await body(req);
     const path = (req.url ?? '').split('?')[0] as string;
-    requests.push({ method: req.method ?? '', path, headers: req.headers, body: b });
+    requests.push({ method: req.method ?? '', path, url: req.url ?? '', headers: req.headers, body: b });
     const json = (status: number, payload: unknown) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(payload));
@@ -84,6 +90,17 @@ export const startMock = async (o: MockOptions = {}): Promise<Mock> => {
       const text = JSON.stringify({ data: { ...rest, uploaded_bytes: received }, error: ok }).replace('"data":{', ids ? `"data":{"publicaly_available_post_id":[${ids.join(',')}],` : '"data":{');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return void res.end(text);
+    }
+    if (path === '/v2/video/query/' && req.method === 'POST') {
+      const fields = new URL(req.url ?? '', 'http://x').searchParams.get('fields')?.split(',') ?? [];
+      const ids = (payload as unknown as { filters?: { video_ids?: string[] } }).filters?.video_ids ?? [];
+      if (!ids.length || ids.length > 20) return json(400, { data: {}, error: { code: 'invalid_params', message: 'video_ids: 1 to 20', log_id: 'log-6' } });
+      const videos = (o.videos ?? []).filter((v) => ids.includes(v.id)).map((v) => Object.fromEntries(Object.entries(v).filter(([k]) => fields.includes(k))));
+      return json(200, { data: { videos }, error: ok });
+    }
+    if (path === '/v2/user/info/' && req.method === 'GET') {
+      if (o.userInfoError) return json(401, { data: {}, error: { code: o.userInfoError, message: 'The user did not authorize the scope required for completing this request.', log_id: 'log-7' } });
+      return json(200, { data: { user: { follower_count: o.followers ?? 0, video_count: (o.videos ?? []).length } }, error: ok });
     }
     json(404, { data: {}, error: { code: 'not_found', message: path, log_id: 'log-5' } });
   });

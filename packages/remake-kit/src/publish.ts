@@ -235,15 +235,22 @@ export const runQueue = async (work: string, connectorFor: (item: QueueItem) => 
   return { ran, waiting: items.filter((i) => i.state === 'queued' && new Date(i.at).getTime() > now.getTime()).length };
 };
 
+/** A TikTok client from the token in the environment or the token file; throws when there is none. */
+export const tiktokClient = (env: NodeJS.ProcessEnv, fetchImpl?: typeof fetch): TikTokClient => {
+  const store = tokenStore(env);
+  const token = store.load();
+  if (!token) throw new Error(`chưa có token TikTok: đặt RK_TIKTOK_ACCESS_TOKEN hoặc ghi ${store.file}`);
+  return { base: env.RK_TIKTOK_API ?? TIKTOK_API, token, onToken: (t) => store.save(t), clientKey: env.RK_TIKTOK_CLIENT_KEY, clientSecret: env.RK_TIKTOK_CLIENT_SECRET, fetch: fetchImpl };
+};
+
 /** Picks the connector: the outbox unless --live, and only TikTok has a live one. */
 export const connectorChooser = (work: string, live: boolean, env: NodeJS.ProcessEnv, fetchImpl?: typeof fetch): ((item: QueueItem) => Connector) => {
   const outbox = outboxConnector(work);
   if (!live) return () => outbox;
-  const store = tokenStore(env);
-  const token = store.load();
+  let client: TikTokClient | undefined;
   return (item) => {
     if (item.platform !== 'tiktok') return outbox;
-    if (!token) throw new Error(`chưa có token TikTok: đặt RK_TIKTOK_ACCESS_TOKEN hoặc ghi ${store.file}`);
-    return tiktokConnector({ base: env.RK_TIKTOK_API ?? TIKTOK_API, token, onToken: (t) => store.save(t), clientKey: env.RK_TIKTOK_CLIENT_KEY, clientSecret: env.RK_TIKTOK_CLIENT_SECRET, fetch: fetchImpl });
+    client ??= tiktokClient(env, fetchImpl);
+    return tiktokConnector(client);
   };
 };
