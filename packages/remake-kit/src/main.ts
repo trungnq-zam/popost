@@ -5,6 +5,7 @@ import { analyze } from './analyze';
 import { plan, type Tier } from './plan';
 import { todoReport } from './todo';
 import { animatic } from './animatic';
+import { make } from './make';
 import { doctor, formatDoctor } from './doctor';
 import { runPopost, type Runner } from './popost';
 import { formatQuote, quoteWith } from './quote';
@@ -37,10 +38,16 @@ usage: rk <command> [options]
                                   từ bản đọc đã hoàn tất: template save, fill.draft.json, scene khởi đầu, PLAN.md (không tốn phí)
   animatic [work-dir] [--template DIR] [--fill FILE] [--project DIR] [--out FILE] [--json]
                                   bản nháp trước khi có clip thật: clip giữ chỗ cho mọi footage còn thiếu, fill, render
+  make [work-dir] [--lang vi] [--agreed "<lời người dùng>"] [--confirm --max-credits N] [--no-wait] [--out FILE] [--json]
+                                  từ kế hoạch xong tới video: requests.draft.json → bảng duyệt (exit 3, chờ người dùng đồng ý)
+                                  → sinh clip trong ngân sách đã đồng ý → fill, nhạc, hiệu ứng, preflight, render
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
 `;
+
+/** Flags that take no value. */
+const BOOLEAN_FLAGS = ['--json', '--yes', '--confirm', '--no-wait'];
 
 /** --name value pairs and bare words of argv. */
 export const parseArgs = (argv: readonly string[]): { words: string[]; flags: Record<string, string | true> } => {
@@ -50,7 +57,7 @@ export const parseArgs = (argv: readonly string[]): { words: string[]; flags: Re
     const a = argv[i] as string;
     if (a.startsWith('--')) {
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--') && !['--json', '--yes'].includes(a)) {
+      if (next !== undefined && !next.startsWith('--') && !BOOLEAN_FLAGS.includes(a)) {
         flags[a.slice(2)] = next;
         i++;
       } else flags[a.slice(2)] = true;
@@ -135,6 +142,22 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     const text = r.ok
       ? [`rk plan: mức ${r.tier}, ${r.clips} clip, ${r.scenes} scene khởi đầu, ${r.captions} dòng chữ cần viết`, ...(r.files ?? []).map((f) => `  ${f}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n'
       : [`rk plan: ${r.error}`, ...(r.left ?? []).map((l) => `  ${l}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n';
+    print(r, text);
+    return r.code;
+  }
+  if (cmd === 'make') {
+    const max = opt(flags['max-credits']);
+    const r = await make(io.run, io.env, {
+      dir: words[0] ?? '.',
+      lang: opt(flags.lang),
+      agreed: opt(flags.agreed),
+      confirm: flags.confirm === true,
+      maxCredits: max === undefined ? undefined : Number(max),
+      noWait: flags['no-wait'] === true,
+      out: opt(flags.out),
+    });
+    const head = r.ok ? `rk make: ${r.video}` : `rk make (${r.stage}): ${r.error ?? (r.stage === 'inputs' ? 'chờ người dùng đồng ý' : 'việc tiếp theo bên dưới')}`;
+    const text = [head, ...(r.credits !== undefined ? [`  tổng: ${r.credits} credits${r.unpriced ? ` (+ ${r.unpriced} mục chưa có giá)` : ''}`] : []), ...(r.sheets ?? []).map((x) => `  ảnh đầu vào: ${x}`), ...(r.pending ?? []).map((x) => `  đang sinh: ${x}`), ...(r.left ?? []).map((l) => `  ${l}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n';
     print(r, text);
     return r.code;
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clipsPerRun, clipsPerShot, formatQuote, parseModels, quote, quoteWith, sameSetting } from '../src/quote';
+import { clipCredits, clipsPerRun, clipsPerShot, formatQuote, parseModels, quote, quoteWith, sameSetting } from '../src/quote';
 import { parseTemplate, shotNeed } from '../src/template';
 import type { Runner } from '../src/popost';
 import { mini, modelsJson, museTemplate } from './fixtures';
@@ -44,6 +44,13 @@ describe('rk quote', () => {
     expect(sameSetting(undefined, 'anything')).toBe(true);
   });
 
+  it('rounds each clip up to whole credits, as popost.ai prices it (checked against its quotes: 17, 37, 25 for 79)', () => {
+    expect(clipCredits(4, 4.1)).toBe(17);
+    expect(clipCredits(9, 4.1)).toBe(37);
+    expect(clipCredits(6, 4.1)).toBe(25);
+    expect(clipCredits(5, 4)).toBe(20);
+  });
+
   it('splits a run longer than the model maximum', () => {
     const long = parseTemplate({ canvas: { width: 1080, height: 1920, fps: 30 }, shots: [300, 300, 300].map((frames) => ({ frames, source: 'footage' })) });
     expect(clipsPerRun(long.shots, mini).map((c) => c.shots)).toEqual([[0], [1], [2]]);
@@ -55,11 +62,12 @@ describe('rk quote', () => {
     expect(q.shots).toEqual({ clip: 6, capture: 1, scene: 1 });
     expect(q.tiers.map((t) => [t.tier, t.resolution, t.seconds, t.credits])).toEqual([
       ['free', undefined, 0, 0],
-      ['budget', '480p', 19, 77.9],
-      ['premium', '720p', 26, 231.4],
+      ['budget', '480p', 19, 79],
+      ['premium', '720p', 26, 234],
     ]);
     const text = formatQuote(q, museTemplate);
-    expect(text).toContain('Tiết kiệm: 77.9 credits');
+    expect(text).toContain('Tiết kiệm: 79 credits');
+    expect(text).toContain('clip 9 s cho cảnh 3, 4, 5, 6 (hiện 8.2 s): 37 credits');
     expect(text).toContain('số dư: 0 credits');
   });
 
