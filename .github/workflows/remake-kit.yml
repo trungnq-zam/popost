@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The macOS job (the Vision text reader) is started by hand: macOS runners were not available to this repository
+  # (the first one stayed queued over 20 minutes), and a queued job must not hold a pull request open.
+  workflow_dispatch:
 
 concurrency:
   group: remake-kit-${{ github.ref }}
@@ -18,8 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux: unit tests and the popost-backed tests that need no Vision; macOS: the Vision text reader too.
-        os: [ubuntu-latest, macos-latest]
+        # Linux on every push and pull request (unit tests, the popost-backed tests that need no Vision); macOS, which
+        # also builds and tests the Vision text reader, only when the workflow is started by hand.
+        os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["ubuntu-latest","macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:

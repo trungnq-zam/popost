@@ -1,7 +1,12 @@
-/** `rk <command>`: the remake toolkit around popost. Sprint 1 ships `doctor` and `env`; later commands follow the roadmap. */
+/** `rk <command>`: the remake toolkit around popost. Phase 0 of the roadmap: doctor, env, setup, quote, animatic. */
+import { resolve } from 'node:path';
 import { ocrAdapter } from './adapters';
+import { animatic } from './animatic';
 import { doctor, formatDoctor } from './doctor';
 import { runPopost, type Runner } from './popost';
+import { formatQuote, quoteWith } from './quote';
+import { formatSetup, setup } from './setup';
+import { readTemplate } from './template';
 import { VERSION } from './version';
 
 export interface Io {
@@ -16,15 +21,43 @@ const USAGE = `rk ${VERSION}: bộ công cụ remake video quanh popost
 
 usage: rk <command> [options]
 
-  doctor [--json]   máy này làm được gì cho một remake, còn thiếu gì và lệnh để sửa (chỉ kiểm tra cục bộ, không tốn phí)
-  env               in các dòng export cho adapter đã build (dùng: eval "$(rk env)")
-  --version         phiên bản rk
+  doctor [--json]                 máy này làm được gì cho một remake, còn thiếu gì, lệnh để sửa (cục bộ, không tốn phí)
+  env                             in các dòng export cho adapter đã build (dùng: eval "$(rk env)")
+  setup [--yes] [--json]          chuẩn bị trình đọc chữ và bộ nghe lời thoại cục bộ; không có --yes thì chỉ nói sẽ làm gì
+  quote <template-dir> [--model ID] [--json]
+                                  chi phí remake ở 3 mức (0 đồng / tiết kiệm / cao cấp) theo giá model hiện tại; không tốn phí
+  animatic [work-dir] [--template DIR] [--fill FILE] [--project DIR] [--out FILE] [--json]
+                                  bản nháp trước khi có clip thật: clip giữ chỗ cho mọi footage còn thiếu, fill, render
+  --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
 `;
 
+/** --name value pairs and bare words of argv. */
+export const parseArgs = (argv: readonly string[]): { words: string[]; flags: Record<string, string | true> } => {
+  const words: string[] = [];
+  const flags: Record<string, string | true> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a.startsWith('--')) {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('--') && !['--json', '--yes'].includes(a)) {
+        flags[a.slice(2)] = next;
+        i++;
+      } else flags[a.slice(2)] = true;
+    } else words.push(a);
+  }
+  return { words, flags };
+};
+
+const opt = (v: string | true | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
+
 export const main = async (argv: readonly string[], io: Io): Promise<number> => {
   const [cmd, ...rest] = argv;
+  const { words, flags } = parseArgs(rest);
+  const json = flags.json === true;
+  const print = (value: unknown, text: string) => io.out(json ? `${JSON.stringify(value, null, 2)}\n` : text);
+
   if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') {
     io.out(USAGE);
     return cmd ? 0 : 2;
@@ -35,7 +68,7 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
   }
   if (cmd === 'doctor') {
     const report = await doctor({ run: io.run, env: io.env, nodeVersion: io.nodeVersion });
-    io.out(rest.includes('--json') ? `${JSON.stringify(report, null, 2)}\n` : formatDoctor(report));
+    print(report, formatDoctor(report));
     return report.ok ? 0 : 1;
   }
   if (cmd === 'env') {
@@ -46,6 +79,32 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     }
     io.err(`rk env: chưa có adapter nào được build${ocr.fix ? ` (${ocr.fix})` : ''}\n`);
     return 1;
+  }
+  if (cmd === 'setup') {
+    const r = await setup({ run: io.run, env: io.env, yes: flags.yes === true });
+    print(r, formatSetup(r));
+    return r.ok ? 0 : 1;
+  }
+  if (cmd === 'quote') {
+    const dir = words[0];
+    if (!dir) {
+      io.err('rk quote: cần thư mục template (thư mục mà popost video template save đã viết)\n');
+      return 2;
+    }
+    const tpl = readTemplate(resolve(dir));
+    const q = await quoteWith(io.run, io.env, tpl, opt(flags.model));
+    print(q, formatQuote(q, tpl));
+    return 0;
+  }
+  if (cmd === 'animatic') {
+    const dir = resolve(words[0] ?? '.');
+    const tpl = readTemplate(resolve(dir, opt(flags.template) ?? 'template'));
+    const r = await animatic(io.run, io.env, tpl, { dir, template: opt(flags.template), fill: opt(flags.fill), project: opt(flags.project), out: opt(flags.out) });
+    const text = r.ok
+      ? [`rk animatic: ${r.draft}${r.frames ? ` (${r.frames} khung)` : ''}`, ...r.placeholders.map((p) => `  giữ chỗ ${p.file}: ${p.seconds} s cho cảnh ${p.shots.map((i) => i + 1).join(', ')}`), r.next ?? ''].join('\n') + '\n'
+      : `rk animatic: ${r.error}\n`;
+    print(r, text);
+    return r.ok ? 0 : 1;
   }
   io.err(`rk: lệnh không có '${cmd}'\n${USAGE}`);
   return 2;
