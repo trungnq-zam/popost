@@ -4,7 +4,7 @@
  * popost each time; none is written into rk.
  *
  * - free: no generated clip; filmed shots are re-made as designed scenes or captured screens (less faithful).
- * - budget: the cheapest resolution; consecutive filmed shots share a clip (split into clips the model can make,
+ * - budget: the cheapest resolution; consecutive filmed shots of one setting share a clip (split into clips the model can make,
  *   `popost video shots --onto` cuts them apart again).
  * - premium: the best resolution of the model; one clip per filmed shot.
  */
@@ -83,7 +83,23 @@ const ask = (shown: number, m: ModelInfo): number => Math.max(m.min, Math.ceil(s
 export const clipsPerShot = (shots: readonly ShotNeed[], m: ModelInfo): Clip[] =>
   shots.filter((s) => s.need === 'clip').map((s) => ({ shots: [s.index], shown: round1(s.seconds), seconds: ask(s.seconds, m) }));
 
-/** Consecutive filmed shots share a clip, as long as the model can make it in one call. */
+/** The words of a layout that say what is filmed (three letters or more), for comparing settings. */
+const layoutWords = (layout?: string): Set<string> =>
+  new Set((layout ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3));
+
+/**
+ * Two shots are filmed in one setting when the reading describes their layouts with mostly the same words (Jaccard
+ * 0.6 or more), or when either has no description. A generated clip is asked for one setting at a time.
+ */
+export const sameSetting = (a?: string, b?: string): boolean => {
+  const wa = layoutWords(a);
+  const wb = layoutWords(b);
+  if (!wa.size || !wb.size) return true;
+  const shared = [...wa].filter((w) => wb.has(w)).length;
+  return shared / (wa.size + wb.size - shared) >= 0.6;
+};
+
+/** Consecutive filmed shots of one setting share a clip, as long as the model can make it in one call. */
 export const clipsPerRun = (shots: readonly ShotNeed[], m: ModelInfo): Clip[] => {
   const clips: Clip[] = [];
   let run: ShotNeed[] = [];
@@ -99,7 +115,8 @@ export const clipsPerRun = (shots: readonly ShotNeed[], m: ModelInfo): Clip[] =>
       continue;
     }
     const shown = run.reduce((n, r) => n + r.seconds, 0);
-    if (run.length && shown + s.seconds > m.max) flush();
+    const prev = run.at(-1);
+    if (prev && (shown + s.seconds > m.max || !sameSetting(prev.layout, s.layout))) flush();
     run.push(s);
   }
   flush();
@@ -119,7 +136,7 @@ export const quote = (tpl: TemplateInfo, models: readonly ModelInfo[], opts: { m
   const best = m.prices[m.prices.length - 1] as ModelInfo['prices'][number];
   const tiers: Tier[] = [
     { tier: 'free', clips: [], seconds: 0, credits: 0, note: 'không sinh clip: cảnh quay làm bằng đồ hoạ (scene) hoặc quay giao diện; rẻ nhất nhưng kém giống video mẫu ở các cảnh quay thật' },
-    tier('budget', m, cheapest, clipsPerRun(tpl.shots, m), 'các cảnh quay liền nhau dùng chung một clip (popost video shots --onto cắt lại), độ phân giải thấp nhất'),
+    tier('budget', m, cheapest, clipsPerRun(tpl.shots, m), 'các cảnh quay liền nhau cùng bối cảnh dùng chung một clip (popost video shots --onto cắt lại), độ phân giải thấp nhất'),
     tier('premium', m, best, clipsPerShot(tpl.shots, m), 'mỗi cảnh quay một clip, độ phân giải cao nhất của model'),
   ];
   const balance = opts.balance ?? null;

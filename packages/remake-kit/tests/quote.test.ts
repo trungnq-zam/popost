@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clipsPerRun, clipsPerShot, formatQuote, parseModels, quote, quoteWith } from '../src/quote';
+import { clipsPerRun, clipsPerShot, formatQuote, parseModels, quote, quoteWith, sameSetting } from '../src/quote';
 import { parseTemplate, shotNeed } from '../src/template';
 import type { Runner } from '../src/popost';
 import { mini, modelsJson, museTemplate } from './fixtures';
@@ -31,11 +31,17 @@ describe('rk quote', () => {
     expect(clips.map((c) => c.shots)).toEqual([[0], [2], [3], [4], [5], [6]]);
   });
 
-  it('budget: consecutive filmed shots share a clip the model can make in one call', () => {
+  it('budget: consecutive filmed shots of one setting share a clip the model can make in one call', () => {
     const clips = clipsPerRun(museTemplate.shots, mini);
-    // shot 1 alone (the screen recording breaks the run), then shots 3-7 (14.07 s, under the 15 s maximum)
-    expect(clips.map((c) => c.shots)).toEqual([[0], [2, 3, 4, 5, 6]]);
-    expect(clips.map((c) => c.seconds)).toEqual([4, 15]);
+    // shot 1 alone (the screen recording breaks the run), the tablet shots 3-6 together (8.2 s), the laptop shot 7 alone
+    expect(clips.map((c) => c.shots)).toEqual([[0], [2, 3, 4, 5], [6]]);
+    expect(clips.map((c) => c.seconds)).toEqual([4, 9, 6]);
+  });
+
+  it('tells settings apart by the words of their layouts', () => {
+    expect(sameSetting('the brand band above a filmed close-up of a tablet', 'the brand band above a filmed close-up of a tablet')).toBe(true);
+    expect(sameSetting('the brand band above a filmed close-up of a tablet', 'the brand band above the filmed laptop footage of shot 1 with a large centred offer')).toBe(false);
+    expect(sameSetting(undefined, 'anything')).toBe(true);
   });
 
   it('splits a run longer than the model maximum', () => {
