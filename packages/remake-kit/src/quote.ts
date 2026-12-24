@@ -123,9 +123,13 @@ export const clipsPerRun = (shots: readonly ShotNeed[], m: ModelInfo): Clip[] =>
   return clips;
 };
 
+/** popost.ai prices each clip on its own and rounds it up to whole credits (4 s at 4.1 = 17): the estimate does the same. */
+export const clipCredits = (seconds: number, perSecond: number): number => Math.ceil(round1(seconds * perSecond) - 1e-9);
+
 const tier = (name: Tier['tier'], m: ModelInfo, price: ModelInfo['prices'][number], clips: Clip[], note: string): Tier => {
   const seconds = clips.reduce((n, c) => n + c.seconds, 0);
-  return { tier: name, model: m.id, resolution: price.resolution, perSecond: price.perSecond, clips, seconds, credits: round1(seconds * price.perSecond), note };
+  const credits = clips.reduce((n, c) => n + clipCredits(c.seconds, price.perSecond), 0);
+  return { tier: name, model: m.id, resolution: price.resolution, perSecond: price.perSecond, clips, seconds, credits, note };
 };
 
 export const quote = (tpl: TemplateInfo, models: readonly ModelInfo[], opts: { model?: string; balance?: number | null } = {}): Quote => {
@@ -171,7 +175,7 @@ export const formatQuote = (q: Quote, tpl: TemplateInfo): string => {
       ? `${NAMES[t.tier]}: 0 credits`
       : `${NAMES[t.tier]}: ${t.credits} credits · ${t.clips.length} clip, ${t.seconds} s · ${t.resolution}, ${t.perSecond} credits/s`;
     lines.push(head);
-    for (const c of t.clips) lines.push(`    clip ${c.seconds} s cho cảnh ${c.shots.map((i) => i + 1).join(', ')} (hiện ${c.shown} s)`);
+    for (const c of t.clips) lines.push(`    clip ${c.seconds} s cho cảnh ${c.shots.map((i) => i + 1).join(', ')} (hiện ${c.shown} s): ${clipCredits(c.seconds, t.perSecond ?? 0)} credits`);
     lines.push(`    ${t.note}`);
   }
   lines.push('');

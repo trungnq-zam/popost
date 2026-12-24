@@ -6,6 +6,7 @@
  *
  * Placeholders are recorded in <project>/.rk/placeholders.json, so a later command can tell them from real footage.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Runner } from './popost';
@@ -24,7 +25,11 @@ export interface Placeholder {
   readonly height: number;
   /** what the shots show, from the reading, for the label */
   readonly label: string;
+  /** sha256 of the placeholder file as captured: a file with other bytes at that path is real footage */
+  readonly sha256?: string;
 }
+
+export const fileSha256 = (path: string): string => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -105,6 +110,7 @@ export const animatic = async (run: Runner, env: NodeJS.ProcessEnv, tpl: Templat
   const fill = JSON.parse(readFileSync(fillPath, 'utf8')) as unknown;
 
   const placeholders = planPlaceholders(fill, tpl, (f) => existsSync(resolve(project, f)));
+  const made: Placeholder[] = [];
   for (const p of placeholders) {
     const target = resolve(project, p.file);
     if (!inside(project, target)) return { ok: false, placeholders, error: `footage ${p.file} lies outside the project; rk writes placeholders only inside it` };
@@ -116,11 +122,15 @@ export const animatic = async (run: Runner, env: NodeJS.ProcessEnv, tpl: Templat
     writeFileSync(plan, JSON.stringify([{ hold: Math.round(p.seconds * PLACEHOLDER_FPS) }]));
     const cap = await run(['video', 'capture', `file://${page}`, '--size', `${p.width}x${p.height}`, '--fps', String(PLACEHOLDER_FPS), '--plan', plan, '--out', target], { env, timeoutMs: 300_000 });
     if (cap.code !== 0) return { ok: false, placeholders, error: `capturing the placeholder ${p.file} failed: ${cap.stderr.trim() || cap.stdout.trim()}` };
+    // the fingerprint of the placeholder, kept beside its page too, so it is recognised even if the record is lost
+    const sha256 = fileSha256(target);
+    made.push({ ...p, sha256 });
+    writeFileSync(`${page.slice(0, -'.html'.length)}.sha256`, `${sha256}\n`);
   }
-  if (placeholders.length) {
+  if (made.length) {
     const record = join(project, '.rk', 'placeholders.json');
     const previous = existsSync(record) ? (JSON.parse(readFileSync(record, 'utf8')) as Placeholder[]) : [];
-    const merged = [...previous.filter((x) => !placeholders.some((p) => p.file === x.file)), ...placeholders];
+    const merged = [...previous.filter((x) => !made.some((p) => p.file === x.file)), ...made];
     writeFileSync(record, JSON.stringify(merged, null, 2));
   }
 
@@ -131,7 +141,7 @@ export const animatic = async (run: Runner, env: NodeJS.ProcessEnv, tpl: Templat
   if (rendered.code !== 0 || r.ok !== true) return { ok: false, placeholders, error: `popost video render failed: ${rendered.stdout.trim() || rendered.stderr.trim()}` };
   return {
     ok: true,
-    placeholders,
+    placeholders: made,
     draft: out,
     frames: typeof r.frames === 'number' ? r.frames : undefined,
     next: placeholders.length

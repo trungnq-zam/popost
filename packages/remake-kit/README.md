@@ -33,6 +33,7 @@ Biến môi trường:
 | `rk analyze <video\|link> [--dir DIR] [--max-credits N]` | đọc video mẫu vào thư mục làm việc chỉ bằng phần miễn phí (trình đọc chữ và bộ nghe cục bộ, bỏ phân tích âm thanh trả phí), chạy `replication init`, viết `ref/elements.draft.json` (thời gian, kiểu cắt, màu nền, các dòng chữ chèn lên hình đã lọc khỏi chữ giao diện) và `ANALYZE.md` (tóm tắt, ước tính thô 3 mức, việc tiếp theo). Link mạng xã hội: chỉ báo giá (`link quote`), không tự đọc vì tốn credits |
 | `rk todo [work-dir\|ref\|file.json]` | những chỗ còn giữ chỗ: `TODO` trong `elements.json` / `fill.json`, `fill.json` chưa có, scene khởi đầu chưa thiết kế; exit 1 khi còn. Cổng chặn vì `popost video elements check` vẫn cho qua bản nháp chưa sửa |
 | `rk plan [work-dir] [--tier free\|budget\|premium]` | khi bản đọc đã xong (không còn TODO, `elements check`, loại lời nói, `replication check` đều qua): `template save`, `fill.draft.json` (nguồn hình từng cảnh: clip gộp theo mức chi phí và bối cảnh, capture cho cảnh màn hình, scene cho đồ hoạ; dòng chữ đánh dấu `TODO n`), scene khởi đầu, `PLAN.md` (bảng cảnh, clip, giới hạn ký tự kèm câu gốc, nhạc, chi phí, việc tiếp theo). `--template DIR` dùng template có sẵn. Xem ngay: `rk animatic --fill fill.draft.json` |
+| `rk make [work-dir] [--lang vi] [--agreed "..."] [--confirm --max-credits N] [--no-wait]` | lệnh thứ ba, chạy lại được, mỗi lần một chặng: (1) chưa có `requests.json` → `requests.draft.json` (file, giây, tỉ lệ khung, khung prompt có TODO lấy từ bản đọc); (2) `requests.json` sạch → cất clip giữ chỗ, `materials --check`, `inputs show` (bảng duyệt một tin: prompt, model, giây, credits, ảnh đầu vào), exit 3 chờ người dùng; (3) `--agreed` ghi nhận đồng ý, `--confirm --max-credits N` sinh clip trong ngân sách, rồi fill, nhạc gốc nếu kế hoạch là vậy, `sfx place`, kiểm hợp đồng replication (tự thêm hiệu ứng vào `replication.audio.json`, viết nháp `replication.plan.draft.json` khi chưa có), `preflight`, render. Clip đã có đủ thì dựng thẳng (miễn phí). Exit: 0 xong, 1 còn việc, 3 chờ đồng ý, 4 clip đang sinh |
 | `rk animatic [work-dir] [--fill FILE]` | bản nháp trước khi có clip thật: clip giữ chỗ có ghi chú cho mọi footage fill.json nhắc tới mà project chưa có, rồi `template fill` và `render`; ghi lại các clip giữ chỗ trong `project/.rk/placeholders.json` |
 
 Mọi lệnh có `--json` để agent đọc. `rk quote` đọc lớp nội dung của bản đọc video mẫu (`elements.json` lưu trong template):
@@ -43,6 +44,8 @@ Mọi lệnh có `--json` để agent đọc. `rk quote` đọc lớp nội dung
 - `adapters/ocr-vision`: trình đọc chữ cho `POPOST_OCR_CMD` dùng Apple Vision (macOS), ưu tiên tiếng Việt rồi tiếng Anh.
   Build: `npm run build:ocr -w remake-kit` (binary ở `adapters/ocr-vision/bin/`, không commit). Hợp đồng vào/ra:
   `skills/popost/references/own-services.md`, mục "On-screen text".
+
+- `adapters/gen-fake`: bộ sinh clip giả cho `POPOST_GEN_CMD` (màu đơn sắc bằng ffmpeg, 0 credits), chỉ để test và chạy thử đường ống; không bao giờ gọi model.
 
 ## Kiểm tra
 
