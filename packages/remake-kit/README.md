@@ -20,6 +20,7 @@ Biến môi trường:
 | --- | --- |
 | `RK_POPOST` | lệnh popost (mặc định `popost`; ví dụ `node skills/popost/dist/cli.js`) |
 | `RK_PROFILE` | profile popost truyền vào (`popost --profile <tên>`), ví dụ `claude-code` |
+| `RK_TIKTOK_ACCESS_TOKEN`, `RK_TIKTOK_REFRESH_TOKEN`, `RK_TIKTOK_CLIENT_KEY`, `RK_TIKTOK_CLIENT_SECRET`, `RK_TIKTOK_TOKEN_FILE` | token TikTok cho `rk publish run --live` (tệp token mặc định `~/.rk/tiktok-token.json`, quyền 600, ghi lại khi làm mới); không commit, không dán vào chat |
 | `RK_SAMPLE_VIDEO` | đường dẫn tới video thử chuẩn (muse_1.mp4) để chạy test tích hợp; video không được commit |
 
 ## Lệnh
@@ -37,6 +38,7 @@ Biến môi trường:
 | `rk export <video> [--platform tiktok\|reels\|shorts\|all] [--dir WORK] [--cover S] [--safe t,r,b,l]` | kiểm video đã render theo từng nền tảng và xuất thư mục đăng bài (`export/<nền tảng>/`: video, `cover.jpg`, `captions.srt` từ track caption của project, `post.md` có ô tiêu đề/mô tả/hashtag và danh sách kiểm, `checks.json`). Kiểm: độ dài theo giới hạn, khung 9:16 và độ phân giải, chữ lấn vùng giao diện (đọc chữ trên khung hình, so với vùng an toàn ước lượng của nền tảng), nhạc gốc của video mẫu, chữ của video mẫu còn sót, clip AI cần nhãn. Exit 1 khi có lỗi (vượt độ dài, sai khung) |
 | `rk brand init\|apply [work-dir] [--brand FILE]` | `brand.json` (tên, tagline, CTA, logo, màu chữ, font): `init` viết bản mẫu; `apply` điền vào slot `brand`/`tagline`/`cta`/`logo` của mọi scene và overlay có chỗ đó, đặt `captionColor`/`captionOutline`, cài font (`fill.json.bak` giữ bản cũ). Đổi thương hiệu bằng một file, không sửa scene |
 | `rk variants [work-dir] [--file variants.json]` | nhiều bản cho A/B test: `[{ "name": "hook-b", "captions": { "1": "..." }, "slots": { "7": { "offer1": "..." } } }]`; mỗi bản là bản sao project (bỏ cache) + fill đổi, `template check` → fill → `sfx place` → `preflight` → render `variants/<tên>/<tên>.mp4`, và `variants/sheet.jpg` so sánh dòng chữ đầu. Dùng lại clip đã có (từ chối khi còn clip giữ chỗ): không tốn credits |
+| `rk publish add\|list\|run [--dir WORK]` | hàng đợi đăng bài trong `publish/queue.json`: `add <export/nền tảng> [--at ISO] [--mode draft\|direct] [--privacy LEVEL]` (từ chối khi `post.md` còn TODO hoặc `checks.json` có lỗi; nhãn AI lấy từ `checks.json`), `run [--live]`. Không có `--live` thì chép video và đúng nội dung sẽ gửi vào `publish/outbox/` (không gửi gì ra ngoài). `--live`: TikTok Content Posting API, mặc định đăng nháp vào hộp thư (app chưa qua audit chỉ đăng riêng tư), đăng thẳng kiểm `--privacy` với lựa chọn của tài khoản; không bao giờ đăng hai lần (giữ `publish_id` trước khi tải lên). Reels, Shorts: outbox (đăng tay) |
 | `rk animatic [work-dir] [--fill FILE]` | bản nháp trước khi có clip thật: clip giữ chỗ có ghi chú cho mọi footage fill.json nhắc tới mà project chưa có, rồi `template fill` và `render`; ghi lại các clip giữ chỗ trong `project/.rk/placeholders.json` |
 
 Mọi lệnh có `--json` để agent đọc. `rk quote` đọc lớp nội dung của bản đọc video mẫu (`elements.json` lưu trong template):
