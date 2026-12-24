@@ -6,6 +6,7 @@ import { plan, type Tier } from './plan';
 import { todoReport } from './todo';
 import { animatic } from './animatic';
 import { make } from './make';
+import { exportVideo, PRESETS, type Preset } from './export';
 import { doctor, formatDoctor } from './doctor';
 import { runPopost, type Runner } from './popost';
 import { formatQuote, quoteWith } from './quote';
@@ -41,6 +42,9 @@ usage: rk <command> [options]
   make [work-dir] [--lang vi] [--agreed "<lời người dùng>"] [--confirm --max-credits N] [--no-wait] [--out FILE] [--json]
                                   từ kế hoạch xong tới video: requests.draft.json → bảng duyệt (exit 3, chờ người dùng đồng ý)
                                   → sinh clip trong ngân sách đã đồng ý → fill, nhạc, hiệu ứng, preflight, render
+  export <video> [--platform tiktok|reels|shorts|all] [--dir WORK] [--out DIR] [--cover S] [--safe t,r,b,l] [--json]
+                                  kiểm video theo từng nền tảng (độ dài, khung, chữ lấn vùng giao diện, nhạc gốc, chữ cũ, nhãn AI)
+                                  và xuất thư mục đăng bài: video, cover.jpg, captions.srt, post.md, checks.json
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
@@ -158,6 +162,43 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     });
     const head = r.ok ? `rk make: ${r.video}` : `rk make (${r.stage}): ${r.error ?? (r.stage === 'inputs' ? 'chờ người dùng đồng ý' : 'việc tiếp theo bên dưới')}`;
     const text = [head, ...(r.credits !== undefined ? [`  tổng: ${r.credits} credits${r.unpriced ? ` (+ ${r.unpriced} mục chưa có giá)` : ''}`] : []), ...(r.sheets ?? []).map((x) => `  ảnh đầu vào: ${x}`), ...(r.pending ?? []).map((x) => `  đang sinh: ${x}`), ...(r.left ?? []).map((l) => `  ${l}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n';
+    print(r, text);
+    return r.code;
+  }
+  if (cmd === 'export') {
+    const video = words[0];
+    if (!video) {
+      io.err('rk export: cần file video đã render\n');
+      return 2;
+    }
+    const platform = opt(flags.platform) ?? 'all';
+    const ids = PRESETS.map((x) => x.id) as string[];
+    if (platform !== 'all' && !platform.split(',').every((x) => ids.includes(x))) {
+      io.err(`rk export: --platform là ${ids.join(', ')} hoặc all\n`);
+      return 2;
+    }
+    const safe = opt(flags.safe)?.split(',').map(Number);
+    if (safe && (safe.length !== 4 || safe.some((n) => !Number.isFinite(n) || n < 0))) {
+      io.err('rk export: --safe là 4 số px trên khung 1080x1920: trên,phải,dưới,trái\n');
+      return 2;
+    }
+    const cover = opt(flags.cover);
+    const r = await exportVideo(io.run, io.env, {
+      video,
+      dir: opt(flags.dir),
+      out: opt(flags.out),
+      platforms: platform === 'all' ? undefined : (platform.split(',') as Preset['id'][]),
+      cover: cover === undefined ? undefined : Number(cover),
+      safe,
+    });
+    const mark = (l: string) => (l === 'error' ? 'LỖI' : l === 'warning' ? 'xem' : 'note');
+    const text = r.error
+      ? `rk export: ${r.error}\n`
+      : [
+          `rk export: ${r.video?.width}×${r.video?.height}, ${r.video?.seconds.toFixed(1)} s`,
+          ...(r.shared ?? []).map((c) => `  [${mark(c.level)}] ${c.message}`),
+          ...(r.platforms ?? []).flatMap((x) => [`${x.platform}: ${x.folder}`, ...x.checks.map((c) => `  [${mark(c.level)}] ${c.message}`), ...(x.checks.length ? [] : ['  không có cảnh báo riêng'])]),
+        ].join('\n') + '\n';
     print(r, text);
     return r.code;
   }
