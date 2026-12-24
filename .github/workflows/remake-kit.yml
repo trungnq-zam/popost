@@ -32,6 +32,11 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      - name: ffmpeg (the GitHub Ubuntu image has none; rk animatic captures and renders a draft)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npm run build:skill
       - run: npm run build:kit

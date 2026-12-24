@@ -8,7 +8,7 @@ import { packageRoot } from '../src/adapters';
 import { popostCommand, runPopost } from '../src/popost';
 import { readTemplate } from '../src/template';
 import { museTemplate } from './fixtures';
-import { hasPopost } from './helpers';
+import { hasMediaTools, hasPopost } from './helpers';
 
 const museFill = {
   shots: [
@@ -56,7 +56,7 @@ describe('planPlaceholders', () => {
 
 const demo = join(packageRoot(), '../../skills/popost/references/video-examples/template-demo');
 
-describe.skipIf(!hasPopost() || !existsSync(demo))('rk animatic on the popost demo template', () => {
+describe.skipIf(!hasPopost() || !existsSync(demo) || !hasMediaTools())('rk animatic on the popost demo template', () => {
   it('captures a placeholder for the missing clip, fills and renders the whole draft', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rk-animatic-'));
     cpSync(demo, join(dir, 'template'), { recursive: true });
