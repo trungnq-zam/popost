@@ -8,6 +8,7 @@ import { animatic } from './animatic';
 import { make } from './make';
 import { brandApply, brandInit } from './brand';
 import { variants } from './variants';
+import { addToQueue, connectorChooser, readQueue, runQueue } from './publish';
 import { exportVideo, PRESETS, type Preset } from './export';
 import { doctor, formatDoctor } from './doctor';
 import { runPopost, type Runner } from './popost';
@@ -51,13 +52,18 @@ usage: rk <command> [options]
                                   brand.json (tên, tagline, CTA, logo, màu chữ, font) → điền vào các slot brand/tagline/cta/logo của scene và overlay
   variants [work-dir] [--file variants.json] [--json]
                                   nhiều bản (câu mở đầu, câu chốt, slot khác) dùng lại clip đã có: không tốn credits; mỗi bản một MP4 và ảnh so sánh
+  publish add <export-folder> [--dir WORK] [--at ISO] [--mode draft|direct] [--privacy LEVEL]
+  publish list [--dir WORK]
+  publish run [--dir WORK] [--live]
+                                  hàng đợi đăng bài; không có --live thì không gửi gì ra ngoài (chép vào publish/outbox); TikTok đăng
+                                  nháp vào hộp thư mặc định (app chưa qua audit chỉ đăng riêng tư), đăng thẳng cần --privacy
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
 `;
 
 /** Flags that take no value. */
-const BOOLEAN_FLAGS = ['--json', '--yes', '--confirm', '--no-wait'];
+const BOOLEAN_FLAGS = ['--json', '--yes', '--confirm', '--no-wait', '--live'];
 
 /** --name value pairs and bare words of argv. */
 export const parseArgs = (argv: readonly string[]): { words: string[]; flags: Record<string, string | true> } => {
@@ -231,6 +237,44 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     ].join('\n') + '\n';
     print(r, text);
     return r.code;
+  }
+  if (cmd === 'publish') {
+    const sub = words[0];
+    const work = resolve(opt(flags.dir) ?? '.');
+    if (sub === 'add') {
+      const folder = words[1];
+      if (!folder) {
+        io.err('rk publish add: cần thư mục do rk export viết (export/<nền tảng>)\n');
+        return 2;
+      }
+      const mode = opt(flags.mode) ?? 'draft';
+      if (mode !== 'draft' && mode !== 'direct') {
+        io.err('rk publish add: --mode là draft hoặc direct\n');
+        return 2;
+      }
+      const r = addToQueue({ work, folder, at: opt(flags.at), mode, privacy: opt(flags.privacy) });
+      print(r, r.ok ? `rk publish add: ${r.item?.id} lúc ${r.item?.at} (${r.item?.mode}${r.item?.isAigc ? ', nhãn AI' : ''})\n` : ['rk publish add: chưa thêm được', ...r.problems.map((p) => `  ${p}`)].join('\n') + '\n');
+      return r.ok ? 0 : 1;
+    }
+    if (sub === 'list') {
+      const q = readQueue(work);
+      print(q, q.length ? q.map((x) => `${x.id}  ${x.state}  ${x.at}  ${x.platform}/${x.mode}${x.publishId ? `  ${x.publishId}` : ''}${x.lastError ? `  (${x.lastError})` : ''}`).join('\n') + '\n' : 'rk publish: hàng đợi trống\n');
+      return 0;
+    }
+    if (sub === 'run') {
+      const live = flags.live === true;
+      const r = await runQueue(work, connectorChooser(work, live, io.env));
+      // a draft in the TikTok inbox carries no caption through the API: the creator pastes it when finishing the post
+      const inbox = readQueue(work).filter((x) => r.ran.some((y) => y.id === x.id && y.state === 'inbox'));
+      print(r, [
+        `rk publish run${live ? ' (live)' : ' (outbox: không gửi gì ra ngoài)'}: ${r.ran.length} mục, ${r.waiting} mục chưa tới giờ`,
+        ...r.ran.map((x) => `  ${x.id}: ${x.state} qua ${x.connector}${x.error ? ` (${x.error})` : ''}`),
+        ...inbox.flatMap((x) => [`  ${x.id} đã vào hộp thư TikTok: mở app, hoàn tất bài và dán chú thích:`, ...x.title.split('\n').map((l) => `    ${l}`)]),
+      ].join('\n') + '\n');
+      return r.ran.some((x) => x.state === 'failed') ? 1 : 0;
+    }
+    io.err('rk publish: add, list hoặc run\n');
+    return 2;
   }
   if (cmd === 'animatic') {
     const dir = resolve(words[0] ?? '.');
