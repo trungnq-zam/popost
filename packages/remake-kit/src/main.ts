@@ -6,6 +6,8 @@ import { plan, type Tier } from './plan';
 import { todoReport } from './todo';
 import { animatic } from './animatic';
 import { make } from './make';
+import { brandApply, brandInit } from './brand';
+import { variants } from './variants';
 import { exportVideo, PRESETS, type Preset } from './export';
 import { doctor, formatDoctor } from './doctor';
 import { runPopost, type Runner } from './popost';
@@ -45,6 +47,10 @@ usage: rk <command> [options]
   export <video> [--platform tiktok|reels|shorts|all] [--dir WORK] [--out DIR] [--cover S] [--safe t,r,b,l] [--json]
                                   kiểm video theo từng nền tảng (độ dài, khung, chữ lấn vùng giao diện, nhạc gốc, chữ cũ, nhãn AI)
                                   và xuất thư mục đăng bài: video, cover.jpg, captions.srt, post.md, checks.json
+  brand init|apply [work-dir] [--brand FILE] [--json]
+                                  brand.json (tên, tagline, CTA, logo, màu chữ, font) → điền vào các slot brand/tagline/cta/logo của scene và overlay
+  variants [work-dir] [--file variants.json] [--json]
+                                  nhiều bản (câu mở đầu, câu chốt, slot khác) dùng lại clip đã có: không tốn credits; mỗi bản một MP4 và ảnh so sánh
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
@@ -199,6 +205,30 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
           ...(r.shared ?? []).map((c) => `  [${mark(c.level)}] ${c.message}`),
           ...(r.platforms ?? []).flatMap((x) => [`${x.platform}: ${x.folder}`, ...x.checks.map((c) => `  [${mark(c.level)}] ${c.message}`), ...(x.checks.length ? [] : ['  không có cảnh báo riêng'])]),
         ].join('\n') + '\n';
+    print(r, text);
+    return r.code;
+  }
+  if (cmd === 'brand') {
+    const sub = words[0];
+    const dir = words[1] ?? '.';
+    if (sub !== 'init' && sub !== 'apply') {
+      io.err('rk brand: init hoặc apply\n');
+      return 2;
+    }
+    const r = sub === 'init' ? brandInit(dir) : await brandApply(io.run, io.env, dir, opt(flags.brand));
+    const text = [r.ok ? `rk brand ${sub}: xong` : `rk brand ${sub}: ${r.error}`, ...(r.set ?? []).map((x) => `  đặt ${x}`), ...(r.left ?? []).map((x) => `  ${x}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n';
+    print(r, text);
+    return r.code;
+  }
+  if (cmd === 'variants') {
+    const r = await variants(io.run, io.env, { dir: words[0] ?? '.', file: opt(flags.file) });
+    const text = [
+      r.error ? `rk variants: ${r.error}` : `rk variants: ${(r.variants ?? []).filter((v) => v.ok).length}/${(r.variants ?? []).length} bản đã render`,
+      ...(r.left ?? []).map((x) => `  ${x}`),
+      ...(r.variants ?? []).map((v) => (v.ok ? `  ${v.name}: ${v.video}` : `  ${v.name}: LỖI ${v.error}`)),
+      ...(r.sheet ? [`  ảnh so sánh: ${r.sheet}`] : []),
+      ...(r.next ?? []).map((n) => `- ${n}`),
+    ].join('\n') + '\n';
     print(r, text);
     return r.code;
   }
