@@ -5,7 +5,7 @@ tự động hoá được.
 
 1. Vào [TikTok for Developers](https://developers.tiktok.com/), đăng nhập, tạo một app (loại Web/Desktop).
 2. Thêm sản phẩm **Login Kit** (OAuth) và **Content Posting API**; trong Content Posting API bật **Direct Post**.
-3. Khai báo scope cần dùng: `user.info.basic`, `video.upload`, `video.publish`; sau này cần số liệu thì thêm `video.list`.
+3. Khai báo scope cần dùng: `user.info.basic`, `video.upload`, `video.publish`; để `rk metrics fetch --live` đọc số liệu thì thêm `video.list` (lượt xem, thích, bình luận, chia sẻ của video của chính tài khoản) và `user.info.stats` (số follower, dùng cho chỉ số so với video mẫu). Thiếu `user.info.stats` thì số liệu vẫn đọc được, chỉ số tương đối dùng số follower nhập tay gần nhất.
 4. Điền redirect URI cho máy cục bộ (ví dụ `http://127.0.0.1:8977/tiktok/callback`), điều khoản và chính sách
    quyền riêng tư; chuẩn bị video demo luồng đăng bài (giao diện phải cho người dùng chọn quyền riêng tư và tuỳ chọn
    tương tác trước khi đăng, theo [Content Sharing Guidelines](https://developers.tiktok.com/docs/en/content-sharing-guidelines)).

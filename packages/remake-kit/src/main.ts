@@ -1,4 +1,4 @@
-/** `rk <command>`: the remake toolkit around popost. Phase 0 of the roadmap: doctor, env, setup, quote, animatic. */
+/** `rk <command>`: the remake toolkit around popost: discover, analyze, adapt, produce, publish, measure. */
 import { resolve } from 'node:path';
 import { ocrAdapter } from './adapters';
 import { analyze } from './analyze';
@@ -8,7 +8,9 @@ import { animatic } from './animatic';
 import { make } from './make';
 import { brandApply, brandInit } from './brand';
 import { variants } from './variants';
-import { addToQueue, connectorChooser, readQueue, runQueue } from './publish';
+import { addToQueue, connectorChooser, readQueue, runQueue, tiktokClient } from './publish';
+import { addManual, fetchMetrics, linkPost, metricsRows, readMetrics, setReference } from './metrics';
+import { fmtIndex, fmtNum, fmtPct, writeReport } from './report';
 import { exportVideo, PRESETS, type Preset } from './export';
 import { doctor, formatDoctor } from './doctor';
 import { runPopost, type Runner } from './popost';
@@ -57,6 +59,19 @@ usage: rk <command> [options]
   publish run [--dir WORK] [--live]
                                   hàng đợi đăng bài; không có --live thì không gửi gì ra ngoài (chép vào publish/outbox); TikTok đăng
                                   nháp vào hộp thư mặc định (app chưa qua audit chỉ đăng riêng tư), đăng thẳng cần --privacy
+  metrics [list] [--dir WORK]     bảng số liệu các bài đã đăng: số mới nhất, tương tác, chỉ số so với video mẫu, bài nào cần đọc số
+  metrics ref --views N --followers N [--likes N --comments N --shares N] [--url URL] [--dir WORK]
+                                  số liệu video mẫu (lượt xem và follower của tài khoản đăng nó)
+  metrics add <bài> --views N [--likes N --comments N --shares N --followers N --avg-watch S --at ISO --posted-at ISO] [--dir WORK]
+                                  một lần đọc số nhập tay (Reels, Shorts, hoặc TikTok khi chưa có app)
+  metrics link <bài> <id|link TikTok> [--dir WORK]
+                                  id trên nền tảng của một bài (bản nháp TikTok hoàn tất trong app, bài đăng tay)
+  metrics fetch [--dir WORK] [--live]
+                                  đọc số TikTok qua Display API (lượt xem, thích, bình luận, chia sẻ, follower); không có
+                                  --live thì chỉ in những gì sẽ hỏi, không gửi gì ra ngoài
+  report [work-dir] [--post BÀI] [--json]
+                                  report/index.html (các bài cạnh nhau), report/<bài>.html (số liệu, biểu đồ lượt xem, so với
+                                  video mẫu, cấu trúc: kiểu mở đầu, số cảnh, biến thể) và report/report.json
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
@@ -275,6 +290,95 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     }
     io.err('rk publish: add, list hoặc run\n');
     return 2;
+  }
+  if (cmd === 'metrics') {
+    const sub = words[0] ?? 'list';
+    const work = resolve(opt(flags.dir) ?? '.');
+    /** whole numbers; 1.234.567 and 1,234,567 are read as 1234567 */
+    const counts = (names: readonly string[]) => {
+      const out: Record<string, number> = {};
+      const bad: string[] = [];
+      for (const n of names) {
+        const v = flags[n];
+        if (v === undefined) continue;
+        const digits = typeof v === 'string' ? v.replace(/[\s.,_]/g, '') : '';
+        if (/^\d+$/.test(digits)) out[n] = Number(digits);
+        else bad.push(`--${n} ${typeof v === 'string' ? v : ''}`.trim());
+      }
+      return { out, bad };
+    };
+    if (sub === 'list') {
+      const store = readMetrics(work);
+      const rows = metricsRows(readQueue(work), store);
+      const ref = store.reference;
+      print({ reference: ref, rows }, [
+        ref ? `video mẫu: ${fmtNum(ref.views)} lượt xem, ${fmtNum(ref.followers)} follower` : 'video mẫu: chưa có số (rk metrics ref --views N --followers N)',
+        ...(rows.length
+          ? rows.map((r) => `${r.id}  ngày ${r.day}  ${r.last ? `${fmtNum(r.last.views)} xem  ${fmtPct(r.engagement)} tương tác  ${fmtIndex(r.index)} so với mẫu  (đọc ${String(r.lastAgeHours).replace('.', ',')} giờ trước)` : 'chưa đọc số'}${r.due ? '  CẦN ĐỌC SỐ' : ''}  [${r.via === 'tiktok' ? 'rk metrics fetch --live' : `rk metrics add ${r.id}`}]`)
+          : ['chưa có bài nào đã đăng (rk publish run)']),
+      ].join('\n') + '\n');
+      return 0;
+    }
+    if (sub === 'ref') {
+      const { out, bad } = counts(['views', 'followers', 'likes', 'comments', 'shares']);
+      if (bad.length || out.views === undefined || out.followers === undefined) {
+        io.err(`rk metrics ref: cần --views N --followers N (số nguyên)${bad.length ? `; không đọc được ${bad.join(', ')}` : ''}\n`);
+        return 2;
+      }
+      setReference(work, { views: out.views, followers: out.followers, ...(out.likes !== undefined ? { likes: out.likes } : {}), ...(out.comments !== undefined ? { comments: out.comments } : {}), ...(out.shares !== undefined ? { shares: out.shares } : {}), ...(opt(flags.url) ? { url: opt(flags.url) } : {}) });
+      print({ ok: true, reference: readMetrics(work).reference }, `rk metrics ref: video mẫu ${fmtNum(out.views)} lượt xem, ${fmtNum(out.followers)} follower\n`);
+      return 0;
+    }
+    if (sub === 'add') {
+      const id = words[1];
+      const { out, bad } = counts(['views', 'likes', 'comments', 'shares', 'followers']);
+      const avg = opt(flags['avg-watch']);
+      if (avg !== undefined && !/^\d+([.,]\d+)?$/.test(avg)) bad.push(`--avg-watch ${avg}`);
+      if (!id || bad.length || out.views === undefined) {
+        io.err(`rk metrics add: cần <bài> --views N${bad.length ? `; không đọc được ${bad.join(', ')}` : ''}\n`);
+        return 2;
+      }
+      const r = addManual(work, id, { ...out, views: out.views, ...(avg !== undefined ? { avgWatchSeconds: Number(avg.replace(',', '.')) } : {}), at: opt(flags.at), postedAt: opt(flags['posted-at']) });
+      print(r, r.ok ? `rk metrics add: ${id} ${fmtNum(out.views)} lượt xem\n` : ['rk metrics add: chưa ghi được', ...r.problems.map((p) => `  ${p}`)].join('\n') + '\n');
+      return r.ok ? 0 : 1;
+    }
+    if (sub === 'link') {
+      const [, id, target] = words;
+      if (!id || !target) {
+        io.err('rk metrics link: cần <bài> <id hoặc link>\n');
+        return 2;
+      }
+      const r = linkPost(work, id, target);
+      print(r, r.ok ? `rk metrics link: ${id} → ${r.postId}\n` : ['rk metrics link: chưa ghi được', ...r.problems.map((p) => `  ${p}`)].join('\n') + '\n');
+      return r.ok ? 0 : 1;
+    }
+    if (sub === 'fetch') {
+      const live = flags.live === true;
+      try {
+        const r = await fetchMetrics(work, live ? tiktokClient(io.env) : undefined);
+        print(r, [
+          live ? `rk metrics fetch (live): ${r.read.length} bài có số mới` : `rk metrics fetch (không gửi gì ra ngoài): ${r.requests.length} yêu cầu sẽ gửi tới TikTok khi có --live`,
+          ...(live ? [] : r.requests.map((q) => `  ${q.method} ${q.endpoint}${q.body ? ` ${JSON.stringify(q.body)}` : ''}`)),
+          ...r.read.map((x) => `  ${x.id}: ${fmtNum(x.views)} lượt xem`),
+          ...r.linked.map((x) => `  ${x.id}: đã có id bài đăng ${x.postId}`),
+          ...(r.unlinked.length ? [`  chưa có id bài đăng (rk metrics link <bài> <link TikTok>): ${r.unlinked.join(', ')}`] : []),
+          ...(r.missing.length ? [`  TikTok không trả (đã xoá, riêng tư, hoặc đăng từ tài khoản khác): ${r.missing.join(', ')}`] : []),
+          ...(r.manual.length ? [`  nhập tay (rk metrics add <bài> --views N): ${r.manual.join(', ')}`] : []),
+          ...r.notes.map((n) => `  ${n}`),
+        ].join('\n') + '\n');
+        return 0;
+      } catch (e) {
+        io.err(`rk metrics fetch: ${e instanceof Error ? e.message : String(e)}\n`);
+        return 1;
+      }
+    }
+    io.err('rk metrics: list, ref, add, link hoặc fetch\n');
+    return 2;
+  }
+  if (cmd === 'report') {
+    const r = writeReport(words[0] ?? '.', { post: opt(flags.post) });
+    print(r, r.ok ? [`rk report: ${r.dir}/index.html`, ...(r.files ?? []).slice(2).map((f) => `  ${f}`), ...(r.report?.notes ?? []).map((n) => `- ${n}`)].join('\n') + '\n' : `rk report: ${r.error}\n`);
+    return r.code;
   }
   if (cmd === 'animatic') {
     const dir = resolve(words[0] ?? '.');

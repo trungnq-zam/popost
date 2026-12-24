@@ -20,7 +20,7 @@ Biến môi trường:
 | --- | --- |
 | `RK_POPOST` | lệnh popost (mặc định `popost`; ví dụ `node skills/popost/dist/cli.js`) |
 | `RK_PROFILE` | profile popost truyền vào (`popost --profile <tên>`), ví dụ `claude-code` |
-| `RK_TIKTOK_ACCESS_TOKEN`, `RK_TIKTOK_REFRESH_TOKEN`, `RK_TIKTOK_CLIENT_KEY`, `RK_TIKTOK_CLIENT_SECRET`, `RK_TIKTOK_TOKEN_FILE` | token TikTok cho `rk publish run --live` (tệp token mặc định `~/.rk/tiktok-token.json`, quyền 600, ghi lại khi làm mới); không commit, không dán vào chat |
+| `RK_TIKTOK_ACCESS_TOKEN`, `RK_TIKTOK_REFRESH_TOKEN`, `RK_TIKTOK_CLIENT_KEY`, `RK_TIKTOK_CLIENT_SECRET`, `RK_TIKTOK_TOKEN_FILE` | token TikTok cho `rk publish run --live` và `rk metrics fetch --live` (tệp token mặc định `~/.rk/tiktok-token.json`, quyền 600, ghi lại khi làm mới); không commit, không dán vào chat |
 | `RK_SAMPLE_VIDEO` | đường dẫn tới video thử chuẩn (muse_1.mp4) để chạy test tích hợp; video không được commit |
 
 ## Lệnh
@@ -39,10 +39,24 @@ Biến môi trường:
 | `rk brand init\|apply [work-dir] [--brand FILE]` | `brand.json` (tên, tagline, CTA, logo, màu chữ, font): `init` viết bản mẫu; `apply` điền vào slot `brand`/`tagline`/`cta`/`logo` của mọi scene và overlay có chỗ đó, đặt `captionColor`/`captionOutline`, cài font (`fill.json.bak` giữ bản cũ). Đổi thương hiệu bằng một file, không sửa scene |
 | `rk variants [work-dir] [--file variants.json]` | nhiều bản cho A/B test: `[{ "name": "hook-b", "captions": { "1": "..." }, "slots": { "7": { "offer1": "..." } } }]`; mỗi bản là bản sao project (bỏ cache) + fill đổi, `template check` → fill → `sfx place` → `preflight` → render `variants/<tên>/<tên>.mp4`, và `variants/sheet.jpg` so sánh dòng chữ đầu. Dùng lại clip đã có (từ chối khi còn clip giữ chỗ): không tốn credits |
 | `rk publish add\|list\|run [--dir WORK]` | hàng đợi đăng bài trong `publish/queue.json`: `add <export/nền tảng> [--at ISO] [--mode draft\|direct] [--privacy LEVEL]` (từ chối khi `post.md` còn TODO hoặc `checks.json` có lỗi; nhãn AI lấy từ `checks.json`), `run [--live]`. Không có `--live` thì chép video và đúng nội dung sẽ gửi vào `publish/outbox/` (không gửi gì ra ngoài). `--live`: TikTok Content Posting API, mặc định đăng nháp vào hộp thư (app chưa qua audit chỉ đăng riêng tư), đăng thẳng kiểm `--privacy` với lựa chọn của tài khoản; không bao giờ đăng hai lần (giữ `publish_id` trước khi tải lên). Reels, Shorts: outbox (đăng tay) |
+| `rk metrics [list\|ref\|add\|link\|fetch] [--dir WORK]` | số liệu sau khi đăng, lưu trong `metrics/metrics.json` của thư mục làm việc. `list`: bảng các bài đã đăng (số mới nhất, tương tác, chỉ số so với video mẫu, bài nào quá 24 giờ chưa có số mới). `ref --views N --followers N`: số liệu video mẫu. `add <bài> --views N [--likes --comments --shares --followers --avg-watch S --at ISO --posted-at ISO]`: nhập tay (Reels, Shorts, hoặc khi chưa có app TikTok); `1.234.567` đọc là một số. `link <bài> <link TikTok>`: id bài đăng (bản nháp hoàn tất trong app). `fetch [--live]`: TikTok Display API (`video.list`, `user.info.stats`), tối đa 20 id mỗi lần, tự gắn id cho bản nháp đã đăng; không có `--live` thì chỉ in các yêu cầu sẽ gửi. Thời gian xem trung bình: API không trả, nhập tay |
+| `rk report [work-dir] [--post BÀI]` | `report/index.html` (các bài xếp theo chỉ số so với video mẫu, để so biến thể), `report/<bài>.html` (số mới nhất, biểu đồ lượt xem theo ngày với mức của video mẫu, so sánh với video mẫu, cấu trúc: kiểu mở đầu đoán theo chữ, số cảnh, độ dài, biến thể, mức chi phí; bảng các lần đọc số) và `report/report.json`. Trang tự chứa (không tải gì từ ngoài), sáng/tối theo hệ thống. Chỉ số so với mẫu = (lượt xem ÷ follower) của bài ÷ (lượt xem ÷ follower) của video mẫu |
 | `rk animatic [work-dir] [--fill FILE]` | bản nháp trước khi có clip thật: clip giữ chỗ có ghi chú cho mọi footage fill.json nhắc tới mà project chưa có, rồi `template fill` và `render`; ghi lại các clip giữ chỗ trong `project/.rk/placeholders.json` |
 
 Mọi lệnh có `--json` để agent đọc. `rk quote` đọc lớp nội dung của bản đọc video mẫu (`elements.json` lưu trong template):
 `footage`/`person`/`product` cần clip, `screen` quay giao diện (miễn phí), còn lại là đồ hoạ.
+
+## Đọc số hằng ngày
+
+Số liệu cần cập nhật trong vòng 24 giờ (bài quá hạn hiện `CẦN ĐỌC SỐ` trong `rk metrics`). Với TikTok đã có app và token,
+cho máy tự đọc mỗi ngày bằng cron rồi viết lại báo cáo:
+
+```cron
+0 9 * * *  cd /đường/dẫn/thư-mục-làm-việc && rk metrics fetch --live && rk report .
+```
+
+Token lấy từ `RK_TIKTOK_*` hoặc tệp token (quyền 600); cron không đọc biến môi trường của shell, nên dùng tệp token.
+Reels và Shorts: `rk metrics add <bài> --views N ...` theo số trong app.
 
 ## Adapter
 

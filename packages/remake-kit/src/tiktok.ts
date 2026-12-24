@@ -65,12 +65,12 @@ const isObj = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.
  */
 export const parseBigJson = (text: string): unknown => JSON.parse(text.replace(/([:[,]\s*)(-?\d{16,})(?=\s*[,\]}])/g, '$1"$2"'));
 
-const call = async (c: TikTokClient, path: string, body?: unknown, retried = false): Promise<Json> => {
+const call = async (c: TikTokClient, path: string, body?: unknown, retried = false, method: 'POST' | 'GET' = 'POST'): Promise<Json> => {
   const f = c.fetch ?? fetch;
   const res = await f(`${c.base}${path}`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${c.token.accessToken}`, 'Content-Type': 'application/json; charset=UTF-8' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    method,
+    headers: method === 'GET' ? { Authorization: `Bearer ${c.token.accessToken}` } : { Authorization: `Bearer ${c.token.accessToken}`, 'Content-Type': 'application/json; charset=UTF-8' },
+    body: method === 'GET' || body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
   let json: Json = {};
@@ -83,7 +83,7 @@ const call = async (c: TikTokClient, path: string, body?: unknown, retried = fal
   const code = typeof err.code === 'string' ? err.code : res.ok ? 'ok' : `http_${res.status}`;
   if (code === 'access_token_invalid' && !retried && c.token.refreshToken && c.clientKey && c.clientSecret) {
     await refresh(c);
-    return call(c, path, body, true);
+    return call(c, path, body, true, method);
   }
   if (code !== 'ok') throw new TikTokError(code, String(err.message ?? res.statusText), res.status, typeof err.log_id === 'string' ? err.log_id : undefined);
   return isObj(json.data) ? json.data : {};
@@ -206,3 +206,39 @@ export const fetchStatus = async (c: TikTokClient, publishId: string): Promise<P
 
 /** Statuses after which nothing more happens on TikTok's side for this publish_id. */
 export const isSettled = (s: string): boolean => ['PUBLISH_COMPLETE', 'FAILED', 'SEND_TO_USER_INBOX'].includes(s);
+
+export interface VideoStats {
+  readonly id: string;
+  readonly createTime?: number;
+  readonly views?: number;
+  readonly likes?: number;
+  readonly comments?: number;
+  readonly shares?: number;
+}
+
+const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : undefined);
+
+/** Display API (read 2026-12-24): the numbers of the creator's own videos, and the account's follower count. */
+export const VIDEO_QUERY = '/v2/video/query/?fields=id,create_time,view_count,like_count,comment_count,share_count';
+export const USER_INFO = '/v2/user/info/?fields=follower_count,video_count';
+/** documented: at most 20 video ids in one query */
+export const MAX_VIDEO_IDS = 20;
+
+/** POST /v2/video/query/ with filters.video_ids, 20 at a time (scope video.list); ids TikTok does not return are left out. */
+export const queryVideos = async (c: TikTokClient, ids: readonly string[]): Promise<VideoStats[]> => {
+  const out: VideoStats[] = [];
+  for (let i = 0; i < ids.length; i += MAX_VIDEO_IDS) {
+    const d = await call(c, VIDEO_QUERY, { filters: { video_ids: ids.slice(i, i + MAX_VIDEO_IDS) } });
+    for (const v of (Array.isArray(d.videos) ? d.videos : []).filter(isObj)) {
+      out.push({ id: String(v.id), createTime: num(v.create_time), views: num(v.view_count), likes: num(v.like_count), comments: num(v.comment_count), shares: num(v.share_count) });
+    }
+  }
+  return out;
+};
+
+/** GET /v2/user/info/ (scope user.info.stats). */
+export const followerCount = async (c: TikTokClient): Promise<number | undefined> => {
+  const d = await call(c, USER_INFO, undefined, false, 'GET');
+  const user = isObj(d.user) ? d.user : d;
+  return num(user.follower_count);
+};
