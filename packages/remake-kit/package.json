@@ -1,0 +1,22 @@
+{
+  "name": "remake-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "rk: a remake toolkit around the popost CLI (discover, analyze, adapt, produce, publish, learn). Calls popost as a child process and reads its public JSON; never patches the popost core.",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "type": "module",
+  "bin": {
+    "rk": "dist/rk.js"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "build:ocr": "node scripts/build-ocr-vision.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint -c eslint.config.mjs src tests scripts build.mjs",
+    "test": "vitest run --config vitest.config.ts",
+    "check": "npm run typecheck && npm run lint && npm run test"
+  }
+}
