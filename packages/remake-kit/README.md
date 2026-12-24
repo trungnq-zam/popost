@@ -22,12 +22,18 @@ Biến môi trường:
 | `RK_PROFILE` | profile popost truyền vào (`popost --profile <tên>`), ví dụ `claude-code` |
 | `RK_SAMPLE_VIDEO` | đường dẫn tới video thử chuẩn (muse_1.mp4) để chạy test tích hợp; video không được commit |
 
-## Lệnh (Sprint 1)
+## Lệnh
 
 | Lệnh | Làm gì |
 | --- | --- |
 | `rk doctor [--json]` | kiểm tra cục bộ Node, popost, ffmpeg, Chrome, tài khoản và 5 năng lực (đọc chữ, nghe lời thoại, giọng đọc, sinh clip/ảnh, nhạc), mỗi năng lực có nhà cung cấp và lệnh sửa; không gửi gì, không tốn phí |
 | `rk env` | in `export POPOST_OCR_CMD=...` cho adapter đã build |
+| `rk setup [--yes]` | chuẩn bị trình đọc chữ Vision và bộ nghe lời thoại cục bộ (`popost video transcriber prepare --light`, khoảng 160 MB); không có `--yes` thì chỉ nói sẽ làm gì |
+| `rk quote <template-dir> [--model ID]` | chi phí ở 3 mức (0 đồng / tiết kiệm / cao cấp) từ giá trực tiếp của `popost video generate --models` và số dư tài khoản; không sinh, không tốn phí |
+| `rk animatic [work-dir]` | bản nháp trước khi có clip thật: clip giữ chỗ có ghi chú cho mọi footage fill.json nhắc tới mà project chưa có, rồi `template fill` và `render`; ghi lại các clip giữ chỗ trong `project/.rk/placeholders.json` |
+
+Mọi lệnh có `--json` để agent đọc. `rk quote` đọc lớp nội dung của bản đọc video mẫu (`elements.json` lưu trong template):
+`footage`/`person`/`product` cần clip, `screen` quay giao diện (miễn phí), còn lại là đồ hoạ.
 
 ## Adapter
 

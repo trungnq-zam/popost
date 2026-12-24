@@ -46,3 +46,14 @@ export const editDistance = (a: string, b: string): number => {
  */
 export const lineWasRead = (line: string, seenWords: ReadonlySet<string>): boolean =>
   norm(line).split(' ').every((w) => seenWords.has(w) || (w.length >= 5 && [...seenWords].some((s) => editDistance(w, s) <= 1)));
+
+/** True when popost finds ffmpeg and a browser (`popost video doctor`, which also honours POPOST_FFMPEG / POPOST_CHROME). */
+export const hasMediaTools = (): boolean => {
+  const [cmd, ...pre] = popostCommand();
+  try {
+    const out = JSON.parse(execFileSync(cmd as string, [...pre, 'video', 'doctor'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString()) as { ffmpeg?: unknown; browser?: unknown };
+    return typeof out.ffmpeg === 'string' && out.ffmpeg !== '' && out.browser === true;
+  } catch {
+    return false;
+  }
+};
