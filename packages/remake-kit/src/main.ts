@@ -1,6 +1,9 @@
 /** `rk <command>`: the remake toolkit around popost. Phase 0 of the roadmap: doctor, env, setup, quote, animatic. */
 import { resolve } from 'node:path';
 import { ocrAdapter } from './adapters';
+import { readFileSync } from 'node:fs';
+import { analyze } from './analyze';
+import { todosLeft } from './draft';
 import { animatic } from './animatic';
 import { doctor, formatDoctor } from './doctor';
 import { runPopost, type Runner } from './popost';
@@ -26,6 +29,10 @@ usage: rk <command> [options]
   setup [--yes] [--json]          chuẩn bị trình đọc chữ và bộ nghe lời thoại cục bộ; không có --yes thì chỉ nói sẽ làm gì
   quote <template-dir> [--model ID] [--json]
                                   chi phí remake ở 3 mức (0 đồng / tiết kiệm / cao cấp) theo giá model hiện tại; không tốn phí
+  analyze <video|link> [--dir DIR] [--max-credits N] [--json]
+                                  đọc video mẫu (chỉ phần miễn phí nếu không có --max-credits), viết bản nháp elements và ANALYZE.md
+  todo <ref-dir|elements.json> [--json]
+                                  các chỗ TODO còn lại trong elements.json (exit 1 khi còn): cổng chặn trước template save
   animatic [work-dir] [--template DIR] [--fill FILE] [--project DIR] [--out FILE] [--json]
                                   bản nháp trước khi có clip thật: clip giữ chỗ cho mọi footage còn thiếu, fill, render
   --version                       phiên bản rk
@@ -95,6 +102,31 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     const q = await quoteWith(io.run, io.env, tpl, opt(flags.model));
     print(q, formatQuote(q, tpl));
     return 0;
+  }
+  if (cmd === 'analyze') {
+    const input = words[0];
+    if (!input) {
+      io.err('rk analyze: cần file video (hoặc link) của video mẫu\n');
+      return 2;
+    }
+    const max = opt(flags['max-credits']);
+    const r = await analyze(io.run, io.env, { input, dir: opt(flags.dir), maxCredits: max === undefined ? undefined : Number(max) });
+    const text = r.ok
+      ? [`rk analyze: ${r.dir}`, `  ${r.reading?.shots} cảnh, ${r.reading?.seconds} s, ${r.reading?.captionLines} dòng chữ chèn lên hình, lời nói: ${r.reading?.speech.join(', ') || 'chưa rõ'}`, ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n'
+      : [`rk analyze: ${r.error}`, ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n';
+    print(r, text);
+    return r.code;
+  }
+  if (cmd === 'todo') {
+    const target = words[0];
+    if (!target) {
+      io.err('rk todo: cần thư mục ref hoặc file elements.json\n');
+      return 2;
+    }
+    const file = target.endsWith('.json') ? resolve(target) : resolve(target, 'elements.json');
+    const left = todosLeft(JSON.parse(readFileSync(file, 'utf8')) as unknown);
+    print({ ok: left.length === 0, file, left }, left.length ? [`rk todo: còn ${left.length} chỗ TODO trong ${file}`, ...left.map((l) => `  ${l}`)].join('\n') + '\n' : `rk todo: ${file} không còn TODO\n`);
+    return left.length ? 1 : 0;
   }
   if (cmd === 'animatic') {
     const dir = resolve(words[0] ?? '.');
