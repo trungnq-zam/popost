@@ -1,0 +1,3 @@
+# Built programs of the adapters (rebuilt with npm run build:ocr -w remake-kit); binaries are never committed (AGENTS.md)
+adapters/**/bin/
+dist/

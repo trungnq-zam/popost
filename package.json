@@ -6,7 +6,8 @@
   "author": "CLIPCAT AI LTD",
   "type": "module",
   "workspaces": [
-    "skills/popost"
+    "skills/popost",
+    "packages/remake-kit"
   ],
   "scripts": {
     "dev": "vite --config packages/canvas-editor/vite.config.ts",
@@ -20,6 +21,8 @@
     "check": "npm run typecheck && npm run lint && npm run test",
     "build:skill": "npm run build -w popost",
     "pack:skill": "npm run build -w popost && npm pack -w popost --pack-destination skills/popost",
+    "build:kit": "npm run build -w remake-kit && npm run build:ocr -w remake-kit",
+    "check:kit": "npm run check -w remake-kit",
     "release:check": "node scripts/release/check-skill-package.mjs",
     "release:smoke": "node scripts/release/smoke-install.mjs"
   },

@@ -1,0 +1,39 @@
+name: remake-kit
+
+# The checks of packages/remake-kit (rk). The popost checks stay in ci.yml, untouched, so upstream updates merge cleanly.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: remake-kit-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux: unit tests and the popost-backed tests that need no Vision; macOS: the Vision text reader too.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build:skill
+      - run: npm run build:kit
+      - name: rk checks
+        env:
+          RK_POPOST: node ${{ github.workspace }}/skills/popost/dist/cli.js
+        run: npm run check:kit
+      - name: rk starts from its bundle
+        run: node packages/remake-kit/dist/rk.js --version
