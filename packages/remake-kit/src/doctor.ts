@@ -3,6 +3,7 @@
  * with the provider of each and the command that fixes it. Only local checks: nothing is sent, nothing is charged.
  */
 import { ocrAdapter, type OcrAdapter } from './adapters';
+import { C2PA_FIX, type C2paTool } from './c2pa';
 import type { Runner } from './popost';
 
 export type Status = 'ok' | 'missing' | 'optional';
@@ -30,6 +31,8 @@ export interface DoctorReport {
   readonly media: { readonly ffmpeg: string | null; readonly browser: boolean };
   readonly account: { readonly connected: boolean; readonly source: string | null };
   readonly ocr: OcrAdapter;
+  /** c2patool, for the Content Credentials of videos with AI clips (rk export); optional */
+  readonly c2pa: C2paTool;
   readonly capabilities: readonly Capability[];
   readonly notes: readonly string[];
 }
@@ -39,6 +42,7 @@ export interface DoctorDeps {
   readonly env: NodeJS.ProcessEnv;
   readonly nodeVersion: string;
   readonly ocr?: OcrAdapter;
+  readonly c2pa?: C2paTool;
 }
 
 type Json = Record<string, unknown>;
@@ -61,6 +65,7 @@ export const doctor = async (deps: DoctorDeps): Promise<DoctorReport> => {
   const { run, env } = deps;
   const node = { version: deps.nodeVersion, ok: nodeOk(deps.nodeVersion) };
   const ocr = deps.ocr ?? ocrAdapter();
+  const c2pa = deps.c2pa ?? { tool: null };
   const notes: string[] = [];
 
   const version = await run(['--version'], { env });
@@ -75,6 +80,7 @@ export const doctor = async (deps: DoctorDeps): Promise<DoctorReport> => {
       media: { ffmpeg: null, browser: false },
       account: { connected: false, source: null },
       ocr,
+      c2pa,
       capabilities: [],
       notes: [`không chạy được popost: ${version.stderr.trim().split('\n').pop() ?? ''}`.trim(), LLM_NOTE],
     };
@@ -158,6 +164,7 @@ export const doctor = async (deps: DoctorDeps): Promise<DoctorReport> => {
     media: { ffmpeg, browser },
     account: { connected, source },
     ocr,
+    c2pa,
     capabilities,
     notes,
   };
@@ -178,6 +185,7 @@ export const formatDoctor = (r: DoctorReport): string => {
     lines.push(`[${mark(r.media.ffmpeg !== null)}] ffmpeg ${r.media.ffmpeg ?? 'không có'}`);
     lines.push(`[${mark(r.media.browser)}] Chrome/Chromium ${r.media.browser ? 'có' : 'không có'}`);
     lines.push(`[${r.account.connected ? 'OK  ' : 'tuỳ'}] tài khoản popost.ai ${r.account.connected ? 'đã kết nối' : 'chưa kết nối'}`);
+    lines.push(`[${r.c2pa.tool ? 'OK  ' : 'tuỳ'}] c2patool (nhãn C2PA cho video có clip AI) ${r.c2pa.tool ? r.c2pa.version ?? 'có' : `không có\n        -> ${C2PA_FIX}`}`);
     lines.push('');
     lines.push('Năng lực:');
     for (const c of r.capabilities) {

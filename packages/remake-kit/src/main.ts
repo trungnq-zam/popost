@@ -8,8 +8,8 @@ import { animatic } from './animatic';
 import { make } from './make';
 import { brandApply, brandInit } from './brand';
 import { variants } from './variants';
-import { addToQueue, connectorChooser, readQueue, runQueue, tiktokClient } from './publish';
-import { addManual, fetchMetrics, linkPost, metricsRows, readMetrics, setReference } from './metrics';
+import { addToQueue, aiPending, confirmAiLabel, connectorChooser, metaClient, readQueue, runQueue, tiktokClient, youtubeClient } from './publish';
+import { addManual, fetchMetrics, linkPost, metricsRows, readMetrics, setReference, type Clients } from './metrics';
 import { fmtIndex, fmtNum, fmtPct, writeReport } from './report';
 import { exportVideo, PRESETS, type Preset } from './export';
 import { doctor, formatDoctor } from './doctor';
@@ -18,6 +18,7 @@ import { formatQuote, quoteWith } from './quote';
 import { formatSetup, setup } from './setup';
 import { readTemplate } from './template';
 import { VERSION } from './version';
+import { detectC2pa } from './c2pa';
 
 export interface Io {
   readonly out: (s: string) => void;
@@ -47,9 +48,10 @@ usage: rk <command> [options]
   make [work-dir] [--lang vi] [--agreed "<lời người dùng>"] [--confirm --max-credits N] [--no-wait] [--out FILE] [--json]
                                   từ kế hoạch xong tới video: requests.draft.json → bảng duyệt (exit 3, chờ người dùng đồng ý)
                                   → sinh clip trong ngân sách đã đồng ý → fill, nhạc, hiệu ứng, preflight, render
-  export <video> [--platform tiktok|reels|shorts|all] [--dir WORK] [--out DIR] [--cover S] [--safe t,r,b,l] [--json]
+  export <video> [--platform tiktok|reels|shorts|all] [--dir WORK] [--out DIR] [--cover S] [--safe t,r,b,l] [--no-c2pa] [--json]
                                   kiểm video theo từng nền tảng (độ dài, khung, chữ lấn vùng giao diện, nhạc gốc, chữ cũ, nhãn AI)
-                                  và xuất thư mục đăng bài: video, cover.jpg, captions.srt, post.md, checks.json
+                                  và xuất thư mục đăng bài: video, cover.jpg, captions.srt, post.md, checks.json; video có clip AI
+                                  được gắn Content Credentials (C2PA, cần c2patool)
   brand init|apply [work-dir] [--brand FILE] [--json]
                                   brand.json (tên, tagline, CTA, logo, màu chữ, font) → điền vào các slot brand/tagline/cta/logo của scene và overlay
   variants [work-dir] [--file variants.json] [--json]
@@ -57,8 +59,11 @@ usage: rk <command> [options]
   publish add <export-folder> [--dir WORK] [--at ISO] [--mode draft|direct] [--privacy LEVEL]
   publish list [--dir WORK]
   publish run [--dir WORK] [--live]
-                                  hàng đợi đăng bài; không có --live thì không gửi gì ra ngoài (chép vào publish/outbox); TikTok đăng
-                                  nháp vào hộp thư mặc định (app chưa qua audit chỉ đăng riêng tư), đăng thẳng cần --privacy
+  publish confirm <bài> --ai-label [--dir WORK]
+                                  hàng đợi đăng bài; không có --live thì không gửi gì ra ngoài (chép vào publish/outbox).
+                                  TikTok: nháp vào hộp thư mặc định, đăng thẳng cần --privacy. Reels: --mode direct đăng công khai
+                                  (API không có bản nháp). Shorts: nháp = tải lên private, đăng thẳng cần --privacy public|unlisted|private.
+                                  Nhãn AI đi qua API khi có; còn lại là lời nhắc, xác nhận bằng confirm --ai-label
   metrics [list] [--dir WORK]     bảng số liệu các bài đã đăng: số mới nhất, tương tác, chỉ số so với video mẫu, bài nào cần đọc số
   metrics ref --views N --followers N [--likes N --comments N --shares N] [--url URL] [--dir WORK]
                                   số liệu video mẫu (lượt xem và follower của tài khoản đăng nó)
@@ -67,8 +72,8 @@ usage: rk <command> [options]
   metrics link <bài> <id|link TikTok> [--dir WORK]
                                   id trên nền tảng của một bài (bản nháp TikTok hoàn tất trong app, bài đăng tay)
   metrics fetch [--dir WORK] [--live]
-                                  đọc số TikTok qua Display API (lượt xem, thích, bình luận, chia sẻ, follower); không có
-                                  --live thì chỉ in những gì sẽ hỏi, không gửi gì ra ngoài
+                                  đọc số qua API: TikTok (Display API), Reels (insights), Shorts (videos.list); lượt xem, thích,
+                                  bình luận, chia sẻ, follower; không có --live thì chỉ in những gì sẽ hỏi, không gửi gì ra ngoài
   report [work-dir] [--post BÀI] [--json]
                                   report/index.html (các bài cạnh nhau), report/<bài>.html (số liệu, biểu đồ lượt xem, so với
                                   video mẫu, cấu trúc: kiểu mở đầu, số cảnh, biến thể) và report/report.json
@@ -78,7 +83,7 @@ Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PRO
 `;
 
 /** Flags that take no value. */
-const BOOLEAN_FLAGS = ['--json', '--yes', '--confirm', '--no-wait', '--live'];
+const BOOLEAN_FLAGS = ['--json', '--yes', '--confirm', '--no-wait', '--live', '--no-c2pa', '--ai-label'];
 
 /** --name value pairs and bare words of argv. */
 export const parseArgs = (argv: readonly string[]): { words: string[]; flags: Record<string, string | true> } => {
@@ -114,7 +119,7 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     return 0;
   }
   if (cmd === 'doctor') {
-    const report = await doctor({ run: io.run, env: io.env, nodeVersion: io.nodeVersion });
+    const report = await doctor({ run: io.run, env: io.env, nodeVersion: io.nodeVersion, c2pa: await detectC2pa(io.env) });
     print(report, formatDoctor(report));
     return report.ok ? 0 : 1;
   }
@@ -217,6 +222,7 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
       platforms: platform === 'all' ? undefined : (platform.split(',') as Preset['id'][]),
       cover: cover === undefined ? undefined : Number(cover),
       safe,
+      ...(flags['no-c2pa'] === true ? { c2pa: false } : {}),
     });
     const mark = (l: string) => (l === 'error' ? 'LỖI' : l === 'warning' ? 'xem' : 'note');
     const text = r.error
@@ -273,8 +279,25 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     }
     if (sub === 'list') {
       const q = readQueue(work);
-      print(q, q.length ? q.map((x) => `${x.id}  ${x.state}  ${x.at}  ${x.platform}/${x.mode}${x.publishId ? `  ${x.publishId}` : ''}${x.lastError ? `  (${x.lastError})` : ''}`).join('\n') + '\n' : 'rk publish: hàng đợi trống\n');
+      const pending = aiPending(q);
+      const label = (x: (typeof q)[number]) => (!x.isAigc ? '' : x.aiLabel === 'api' ? '  nhãn AI: qua API' : x.aiConfirmedAt ? '  nhãn AI: đã xác nhận' : pending.includes(x) ? '  nhãn AI: CHỜ XÁC NHẬN' : '');
+      print(q, q.length
+        ? [
+            ...q.map((x) => `${x.id}  ${x.state}  ${x.at}  ${x.platform}/${x.mode}${x.url ? `  ${x.url}` : x.publishId && !x.publishId.startsWith('outbox-') ? `  ${x.publishId}` : ''}${label(x)}${x.lastError ? `  (${x.lastError})` : ''}`),
+            ...(pending.length ? ['', `Bài có clip AI chưa có nhãn: bật nhãn nội dung AI trong app rồi chạy rk publish confirm <bài> --ai-label (${pending.map((x) => x.id).join(', ')})`] : []),
+          ].join('\n') + '\n'
+        : 'rk publish: hàng đợi trống\n');
       return 0;
+    }
+    if (sub === 'confirm') {
+      const id = words[1];
+      if (!id || flags['ai-label'] !== true) {
+        io.err('rk publish confirm: cần <bài> --ai-label (xác nhận đã bật nhãn nội dung AI trong app)\n');
+        return 2;
+      }
+      const r = confirmAiLabel(work, id);
+      print(r, r.ok ? `rk publish confirm: ${id} đã có nhãn AI\n` : ['rk publish confirm: chưa ghi được', ...r.problems.map((x) => `  ${x}`)].join('\n') + '\n');
+      return r.ok ? 0 : 1;
     }
     if (sub === 'run') {
       const live = flags.live === true;
@@ -283,12 +306,13 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
       const inbox = readQueue(work).filter((x) => r.ran.some((y) => y.id === x.id && y.state === 'inbox'));
       print(r, [
         `rk publish run${live ? ' (live)' : ' (outbox: không gửi gì ra ngoài)'}: ${r.ran.length} mục, ${r.waiting} mục chưa tới giờ`,
-        ...r.ran.map((x) => `  ${x.id}: ${x.state} qua ${x.connector}${x.error ? ` (${x.error})` : ''}`),
+        ...r.ran.map((x) => `  ${x.id}: ${x.state} qua ${x.connector}${x.url ? ` ${x.url}` : ''}${x.error ? ` (${x.error})` : ''}${x.note ? `\n    ${x.note}` : ''}`),
         ...inbox.flatMap((x) => [`  ${x.id} đã vào hộp thư TikTok: mở app, hoàn tất bài và dán chú thích:`, ...x.title.split('\n').map((l) => `    ${l}`)]),
+        ...aiPending(readQueue(work)).filter((x) => r.ran.some((y) => y.id === x.id)).map((x) => `  ${x.id} có clip AI: bật nhãn nội dung AI khi hoàn tất bài (${x.platform === 'tiktok' ? 'TikTok: "AI-generated content"' : x.platform === 'reels' ? 'Instagram: "AI info"' : 'YouTube: "Altered or synthetic content"'}), rồi rk publish confirm ${x.id} --ai-label`),
       ].join('\n') + '\n');
       return r.ran.some((x) => x.state === 'failed') ? 1 : 0;
     }
-    io.err('rk publish: add, list hoặc run\n');
+    io.err('rk publish: add, list, run hoặc confirm\n');
     return 2;
   }
   if (cmd === 'metrics') {
@@ -314,7 +338,7 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
       print({ reference: ref, rows }, [
         ref ? `video mẫu: ${fmtNum(ref.views)} lượt xem, ${fmtNum(ref.followers)} follower` : 'video mẫu: chưa có số (rk metrics ref --views N --followers N)',
         ...(rows.length
-          ? rows.map((r) => `${r.id}  ngày ${r.day}  ${r.last ? `${fmtNum(r.last.views)} xem  ${fmtPct(r.engagement)} tương tác  ${fmtIndex(r.index)} so với mẫu  (đọc ${String(r.lastAgeHours).replace('.', ',')} giờ trước)` : 'chưa đọc số'}${r.due ? '  CẦN ĐỌC SỐ' : ''}  [${r.via === 'tiktok' ? 'rk metrics fetch --live' : `rk metrics add ${r.id}`}]`)
+          ? rows.map((r) => `${r.id}  ngày ${r.day}  ${r.last ? `${fmtNum(r.last.views)} xem  ${fmtPct(r.engagement)} tương tác  ${fmtIndex(r.index)} so với mẫu  (đọc ${String(r.lastAgeHours).replace('.', ',')} giờ trước)` : 'chưa đọc số'}${r.due ? '  CẦN ĐỌC SỐ' : ''}  [${r.via === 'api' ? 'rk metrics fetch --live' : `rk metrics add ${r.id}`}]`)
           : ['chưa có bài nào đã đăng (rk publish run)']),
       ].join('\n') + '\n');
       return 0;
@@ -355,9 +379,22 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     if (sub === 'fetch') {
       const live = flags.live === true;
       try {
-        const r = await fetchMetrics(work, live ? tiktokClient(io.env) : undefined);
+        let clients: Clients | undefined;
+        if (live) {
+          const missing: Record<string, string> = {};
+          const make = <T>(platform: string, f: () => T): T | undefined => {
+            try {
+              return f();
+            } catch (e) {
+              missing[platform] = e instanceof Error ? e.message : String(e);
+              return undefined;
+            }
+          };
+          clients = { tiktok: make('tiktok', () => tiktokClient(io.env)), meta: make('reels', () => metaClient(io.env)), youtube: make('shorts', () => youtubeClient(io.env)), missing };
+        }
+        const r = await fetchMetrics(work, clients);
         print(r, [
-          live ? `rk metrics fetch (live): ${r.read.length} bài có số mới` : `rk metrics fetch (không gửi gì ra ngoài): ${r.requests.length} yêu cầu sẽ gửi tới TikTok khi có --live`,
+          live ? `rk metrics fetch (live): ${r.read.length} bài có số mới` : `rk metrics fetch (không gửi gì ra ngoài): ${r.requests.length} yêu cầu sẽ gửi khi có --live`,
           ...(live ? [] : r.requests.map((q) => `  ${q.method} ${q.endpoint}${q.body ? ` ${JSON.stringify(q.body)}` : ''}`)),
           ...r.read.map((x) => `  ${x.id}: ${fmtNum(x.views)} lượt xem`),
           ...r.linked.map((x) => `  ${x.id}: đã có id bài đăng ${x.postId}`),

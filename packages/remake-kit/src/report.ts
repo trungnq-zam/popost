@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { atDay, engagement, followersFor, metricsRows, postedAt, reach, readMetrics, relativeIndex, type MetricsStore, type Reference, type Snapshot } from './metrics';
-import { readQueue, type QueueItem } from './publish';
+import { aiPending, readQueue, type QueueItem } from './publish';
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -172,6 +172,8 @@ export const buildReport = (work: string, now = new Date(), items = readQueue(wo
   if (posts.some((p) => p.last && p.last.followersUsed === undefined)) notes.push('Có bài chưa biết số follower: thêm --followers khi rk metrics add (TikTok: cấp scope user.info.stats để rk metrics fetch tự lấy).');
   if (posts.some((p) => p.due)) notes.push(`Cần đọc số (quá 24 giờ chưa có số mới): ${posts.filter((p) => p.due).map((p) => p.id).join(', ')}.`);
   if (!posts.length) notes.push('Chưa có bài nào đã đăng: rk publish run, rồi rk metrics add hoặc rk metrics fetch --live.');
+  const pending = aiPending(items);
+  if (pending.length) notes.push(`Bài có clip AI chưa xác nhận nhãn: ${pending.map((p) => p.id).join(', ')} (bật nhãn trong app rồi rk publish confirm <bài> --ai-label).`);
   const refEngagement = ref ? engagement(ref) : undefined;
   return {
     generatedAt: now.toISOString(),

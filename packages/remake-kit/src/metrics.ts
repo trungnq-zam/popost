@@ -5,20 +5,25 @@
  *   rk metrics ref --views N --followers N     the reference video's numbers (its views and its account's followers)
  *   rk metrics add <post> --views N [...]      a reading typed by hand (Reels, Shorts, or TikTok before the app exists)
  *   rk metrics link <post> <id|url>            the platform's id of a post (a TikTok draft finished in the app)
- *   rk metrics fetch [--live]                  TikTok readings through the Display API; without --live it only says
- *                                              what it would ask, and nothing leaves the machine
+ *   rk metrics fetch [--live]                  readings through the platforms' APIs; without --live it only says what it
+ *                                              would ask, and nothing leaves the machine
  *
  * TikTok's Display API gives views, likes, comments and shares of the creator's own videos (scope video.list) and the
- * follower count (user.info.stats). It gives no watch time: that stays a field typed by hand (--avg-watch).
+ * follower count (user.info.stats). Instagram's insights give a Reel's views, likes, comments, shares and saves
+ * (instagram_manage_insights; up to 48 hours late) and followers_count; YouTube's videos.list the views, likes and
+ * comments of a Short (counts as strings) and channels.list the subscribers. Watch time stays a typed field
+ * (--avg-watch): TikTok does not give it, and Meta does not document the unit of ig_reels_avg_watch_time.
  * A reading a day is the aim (a daily `rk metrics fetch --live` from cron); a post whose last reading is older than
  * 24 hours shows as due.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { followersCount, reelInsights, type MetaClient } from './instagram';
 import { readQueue, writeQueue, type QueueItem } from './publish';
 import { fetchStatus, followerCount, MAX_VIDEO_IDS, queryVideos, TikTokError, USER_INFO, VIDEO_QUERY, type TikTokClient } from './tiktok';
+import { subscriberCount, videoStats, youtubeId, type YouTubeClient } from './youtube';
 
-export type Source = 'manual' | 'tiktok';
+export type Source = 'manual' | 'tiktok' | 'instagram' | 'youtube';
 
 export interface Snapshot {
   readonly at: string;
@@ -29,6 +34,8 @@ export interface Snapshot {
   /** the posting account's followers when the reading was taken */
   readonly followers?: number;
   readonly avgWatchSeconds?: number;
+  /** Instagram: saves */
+  readonly saved?: number;
   readonly source: Source;
 }
 
@@ -152,8 +159,8 @@ export interface MetricsRow {
   readonly index?: number;
   /** no reading in the last 24 hours */
   readonly due: boolean;
-  /** how the next reading comes: TikTok's API, or typed by hand */
-  readonly via: 'tiktok' | 'manual';
+  /** how the next reading comes: the platform's API (rk metrics fetch --live), or typed by hand */
+  readonly via: 'api' | 'manual';
 }
 
 /** Posts worth reading: out on the platform (posted or in the TikTok inbox), or with readings already. */
@@ -161,6 +168,15 @@ export const trackedItems = (items: readonly QueueItem[], store: MetricsStore): 
   items.filter((i) => i.state === 'posted' || i.state === 'inbox' || (store.posts[i.id]?.snapshots.length ?? 0) > 0);
 
 export const postIdOf = (item: QueueItem, store: MetricsStore): string | undefined => store.posts[item.id]?.postId ?? item.postIds?.[0];
+
+/** The id an API can read: TikTok's video id, Instagram's media id (only a Reel rk published has one), YouTube's video id. */
+export const apiIdOf = (item: QueueItem, store: MetricsStore): string | undefined => {
+  const id = postIdOf(item, store);
+  if (!id) return undefined;
+  if (item.platform === 'reels') return /^\d+$/.test(id) ? id : undefined;
+  if (item.platform === 'shorts') return youtubeId(id);
+  return id;
+};
 
 export const metricsRows = (items: readonly QueueItem[], store: MetricsStore, now = new Date()): MetricsRow[] => {
   const platformOf = (id: string) => items.find((i) => i.id === id)?.platform;
@@ -180,7 +196,7 @@ export const metricsRows = (items: readonly QueueItem[], store: MetricsStore, no
       day: Math.max(0, Math.floor((now.getTime() - Date.parse(posted)) / DAY)),
       ...(last ? { last, lastAgeHours: Math.round((lastAge ?? 0) * 10) / 10, followers, engagement: engagement(last), index: relativeIndex(last.views, followers, store.reference) } : {}),
       due: Date.parse(posted) <= now.getTime() && (lastAge === undefined || lastAge >= 24),
-      via: item.platform === 'tiktok' && (postId || (item.publishId && !item.publishId.startsWith('outbox-'))) ? 'tiktok' : 'manual',
+      via: apiIdOf(item, store) || (item.platform === 'tiktok' && item.publishId && !item.publishId.startsWith('outbox-')) ? 'api' : 'manual',
     };
   });
 };
@@ -194,94 +210,163 @@ export interface FetchRequest {
 
 export interface FetchResult {
   readonly live: boolean;
-  /** what was (or, without --live, would be) asked of TikTok */
+  /** what was (or, without --live, would be) asked of the platforms */
   readonly requests: readonly FetchRequest[];
   /** posts that got a reading */
   readonly read: readonly { id: string; views: number }[];
-  /** drafts whose post id appeared since (finished in the app) */
+  /** TikTok drafts whose post id appeared since (finished in the app) */
   readonly linked: readonly { id: string; postId: string }[];
-  /** TikTok posts that cannot be read yet: no post id (link it: rk metrics link) */
+  /** posts the API cannot read yet: no post id (link it: rk metrics link) */
   readonly unlinked: readonly string[];
-  /** ids TikTok did not return: deleted, private, or posted from another account */
+  /** ids the platform did not return: deleted, private, or posted from another account */
   readonly missing: readonly string[];
-  /** Reels, Shorts and outbox posts: typed by hand */
+  /** posts only readable by hand (rk metrics add) */
   readonly manual: readonly string[];
   readonly notes: readonly string[];
 }
 
+/** The live clients; a platform without one is skipped with a note. Without the object nothing is sent at all. */
+export interface Clients {
+  readonly tiktok?: TikTokClient;
+  readonly meta?: MetaClient;
+  readonly youtube?: YouTubeClient;
+  /** why a platform has no client (no token), for the notes */
+  readonly missing?: Readonly<Record<string, string>>;
+}
+
+const errText = (e: unknown): string => (e instanceof TikTokError ? e.code : e instanceof Error ? e.message : String(e));
+
 /**
- * One round of TikTok readings: the status of drafts still without a post id, the follower count, and the numbers of
- * every linked video. Without a client nothing is sent: the result lists the requests it would make.
+ * One round of readings. TikTok: the status of drafts still without a post id, the follower count, the numbers of every
+ * linked video. Reels: insights of each Reel rk published, and followers_count. Shorts: videos.list in fifties and the
+ * subscriber count. Without clients nothing is sent: the result lists the requests it would make.
  */
-export const fetchMetrics = async (work: string, client: TikTokClient | undefined, now = new Date()): Promise<FetchResult> => {
+export const fetchMetrics = async (work: string, clients: Clients | undefined, now = new Date()): Promise<FetchResult> => {
   const items = readQueue(work);
   const store = readMetrics(work);
   const tracked = trackedItems(items, store);
-  const tiktok = tracked.filter((i) => i.platform === 'tiktok');
-  const manual = tracked.filter((i) => i.platform !== 'tiktok').map((i) => i.id);
-  const waiting = tiktok.filter((i) => !postIdOf(i, store) && i.publishId && !i.publishId.startsWith('outbox-'));
-  const unlinkedOutbox = tiktok.filter((i) => !postIdOf(i, store) && !waiting.includes(i)).map((i) => i.id);
-  const requests: FetchRequest[] = waiting.map((i) => ({ method: 'POST', endpoint: '/v2/post/publish/status/fetch/', body: { publish_id: i.publishId }, for: i.id }));
+  const requests: FetchRequest[] = [];
   const notes: string[] = [];
   const linked: { id: string; postId: string }[] = [];
-  const unlinked: string[] = [...unlinkedOutbox];
+  const unlinked: string[] = [];
+  const manual: string[] = [];
+  const missing: string[] = [];
+  const read: { id: string; views: number }[] = [];
+  const at = now.toISOString();
+  const skip = (platform: string, list: readonly QueueItem[]) => {
+    if (!clients || !list.length) return false;
+    const client = platform === 'tiktok' ? clients.tiktok : platform === 'reels' ? clients.meta : clients.youtube;
+    if (client) return false;
+    notes.push(`${platform}: ${clients.missing?.[platform] ?? 'chưa có token'}; bỏ qua ${list.map((i) => i.id).join(', ')}`);
+    return true;
+  };
 
-  if (client) {
+  // TikTok
+  const tiktok = tracked.filter((i) => i.platform === 'tiktok');
+  const waiting = tiktok.filter((i) => !postIdOf(i, store) && i.publishId && !i.publishId.startsWith('outbox-'));
+  unlinked.push(...tiktok.filter((i) => !postIdOf(i, store) && !waiting.includes(i)).map((i) => i.id));
+  requests.push(...waiting.map((i): FetchRequest => ({ method: 'POST', endpoint: '/v2/post/publish/status/fetch/', body: { publish_id: i.publishId }, for: i.id })));
+  const tt = clients?.tiktok;
+  if (tt) {
     for (const item of waiting) {
       try {
-        const s = await fetchStatus(client, item.publishId as string);
+        const s = await fetchStatus(tt, item.publishId as string);
         const first = s.postIds[0];
         if (first) {
           postOf(store, item.id).postId = first;
           item.postIds = [...s.postIds];
           if (s.status === 'PUBLISH_COMPLETE') item.state = 'posted';
-          item.history.push({ at: now.toISOString(), event: `metrics: ${s.status}, post ${first}` });
+          item.history.push({ at, event: `metrics: ${s.status}, post ${first}` });
           linked.push({ id: item.id, postId: first });
         } else unlinked.push(item.id);
       } catch (e) {
         unlinked.push(item.id);
-        notes.push(`${item.id}: status ${e instanceof Error ? e.message : String(e)}`);
+        notes.push(`${item.id}: status ${errText(e)}`);
       }
     }
     if (linked.length) writeQueue(work, items);
   } else unlinked.push(...waiting.map((i) => i.id));
+  const ttIds = tiktok.map((i) => ({ id: i.id, postId: postIdOf(i, store) })).filter((x): x is { id: string; postId: string } => !!x.postId);
+  for (let i = 0; i < ttIds.length; i += MAX_VIDEO_IDS) requests.push({ method: 'POST', endpoint: VIDEO_QUERY, body: { filters: { video_ids: ttIds.slice(i, i + MAX_VIDEO_IDS).map((x) => x.postId) } } });
+  if (ttIds.length) requests.push({ method: 'GET', endpoint: USER_INFO });
+  if (tt && ttIds.length) {
+    let followers: number | undefined;
+    try {
+      followers = await followerCount(tt);
+    } catch (e) {
+      // the follower count needs user.info.stats; the readings still count without it
+      notes.push(`followers: ${errText(e)} (cần scope user.info.stats; chỉ số tương đối dùng số follower gần nhất đã biết)`);
+    }
+    const stats = await queryVideos(tt, ttIds.map((x) => x.postId));
+    for (const { id, postId } of ttIds) {
+      const v = stats.find((s) => s.id === postId);
+      if (!v || v.views === undefined) {
+        missing.push(id);
+        continue;
+      }
+      const post = postOf(store, id);
+      if (!post.postedAt && v.createTime) post.postedAt = new Date(v.createTime * 1000).toISOString();
+      addSnapshot(store, id, { at, views: v.views, ...(v.likes !== undefined ? { likes: v.likes } : {}), ...(v.comments !== undefined ? { comments: v.comments } : {}), ...(v.shares !== undefined ? { shares: v.shares } : {}), ...(followers !== undefined ? { followers } : {}), source: 'tiktok' });
+      read.push({ id, views: v.views });
+    }
+  } else skip('tiktok', ttIds.length ? tiktok : []);
 
-  const ids = tiktok.map((i) => ({ id: i.id, postId: postIdOf(i, store) })).filter((x): x is { id: string; postId: string } => !!x.postId);
-  for (let i = 0; i < ids.length; i += MAX_VIDEO_IDS) requests.push({ method: 'POST', endpoint: VIDEO_QUERY, body: { filters: { video_ids: ids.slice(i, i + MAX_VIDEO_IDS).map((x) => x.postId) } } });
-  if (ids.length) requests.push({ method: 'GET', endpoint: USER_INFO });
-  if (!client || !ids.length) {
-    if (client) writeMetrics(work, store);
-    return { live: !!client, requests, read: [], linked, unlinked, missing: [], manual, notes };
-  }
-
-  let followers: number | undefined;
-  try {
-    followers = await followerCount(client);
-  } catch (e) {
-    // the follower count needs user.info.stats; the readings still count without it
-    notes.push(`followers: ${e instanceof TikTokError ? e.code : e instanceof Error ? e.message : String(e)} (cần scope user.info.stats; chỉ số tương đối dùng số follower gần nhất đã biết)`);
-  }
-  const stats = await queryVideos(client, ids.map((x) => x.postId));
-  const read: { id: string; views: number }[] = [];
-  for (const { id, postId } of ids) {
-    const v = stats.find((s) => s.id === postId);
-    if (!v || v.views === undefined) continue;
-    const post = postOf(store, id);
-    if (!post.postedAt && v.createTime) post.postedAt = new Date(v.createTime * 1000).toISOString();
-    addSnapshot(store, id, {
-      at: now.toISOString(),
-      views: v.views,
-      ...(v.likes !== undefined ? { likes: v.likes } : {}),
-      ...(v.comments !== undefined ? { comments: v.comments } : {}),
-      ...(v.shares !== undefined ? { shares: v.shares } : {}),
-      ...(followers !== undefined ? { followers } : {}),
-      source: 'tiktok',
+  // Instagram Reels: only a Reel rk published has a media id the insights take
+  const reels = tracked.filter((i) => i.platform === 'reels');
+  const reelIds = reels.map((i) => ({ id: i.id, mediaId: apiIdOf(i, store) })).filter((x): x is { id: string; mediaId: string } => !!x.mediaId);
+  manual.push(...reels.filter((i) => !apiIdOf(i, store)).map((i) => i.id));
+  requests.push(...reelIds.map((x): FetchRequest => ({ method: 'GET', endpoint: `/{version}/${x.mediaId}/insights?metric=views,likes,comments,shares,saved`, for: x.id })));
+  if (reelIds.length) requests.push({ method: 'GET', endpoint: '/{version}/{ig-user-id}?fields=followers_count' });
+  const meta = clients?.meta;
+  if (meta && reelIds.length) {
+    const followers = await followersCount(meta).catch((e: unknown) => {
+      notes.push(`reels followers: ${errText(e)}`);
+      return undefined;
     });
-    read.push({ id, views: v.views });
-  }
-  writeMetrics(work, store);
-  const missing = ids.filter((x) => !read.some((r) => r.id === x.id)).map((x) => x.id);
-  return { live: true, requests, read, linked, unlinked, missing, manual, notes };
+    for (const { id, mediaId } of reelIds) {
+      try {
+        const v = await reelInsights(meta, mediaId);
+        if (v.views === undefined) {
+          missing.push(id);
+          continue;
+        }
+        addSnapshot(store, id, { at, views: v.views, ...(v.likes !== undefined ? { likes: v.likes } : {}), ...(v.comments !== undefined ? { comments: v.comments } : {}), ...(v.shares !== undefined ? { shares: v.shares } : {}), ...(v.saved !== undefined ? { saved: v.saved } : {}), ...(followers !== undefined ? { followers } : {}), source: 'instagram' });
+        read.push({ id, views: v.views });
+      } catch (e) {
+        missing.push(id);
+        notes.push(`${id}: insights ${errText(e)}`);
+      }
+    }
+  } else skip('reels', reelIds.length ? reels : []);
+
+  // YouTube Shorts
+  const shorts = tracked.filter((i) => i.platform === 'shorts');
+  const ytIds = shorts.map((i) => ({ id: i.id, videoId: apiIdOf(i, store) })).filter((x): x is { id: string; videoId: string } => !!x.videoId);
+  manual.push(...shorts.filter((i) => !apiIdOf(i, store)).map((i) => i.id));
+  for (let i = 0; i < ytIds.length; i += 50) requests.push({ method: 'GET', endpoint: `videos?part=statistics,snippet&id=${ytIds.slice(i, i + 50).map((x) => x.videoId).join(',')}` });
+  if (ytIds.length) requests.push({ method: 'GET', endpoint: 'channels?part=statistics&mine=true' });
+  const yt = clients?.youtube;
+  if (yt && ytIds.length) {
+    const followers = await subscriberCount(yt).catch((e: unknown) => {
+      notes.push(`shorts subscribers: ${errText(e)}`);
+      return undefined;
+    });
+    const stats = await videoStats(yt, ytIds.map((x) => x.videoId));
+    for (const { id, videoId } of ytIds) {
+      const v = stats.find((s) => s.id === videoId);
+      if (!v || v.views === undefined) {
+        missing.push(id);
+        continue;
+      }
+      const post = postOf(store, id);
+      if (!post.postedAt && v.publishedAt) post.postedAt = new Date(v.publishedAt).toISOString();
+      addSnapshot(store, id, { at, views: v.views, ...(v.likes !== undefined ? { likes: v.likes } : {}), ...(v.comments !== undefined ? { comments: v.comments } : {}), ...(followers !== undefined ? { followers } : {}), source: 'youtube' });
+      read.push({ id, views: v.views });
+    }
+  } else skip('shorts', ytIds.length ? shorts : []);
+
+  if (clients) writeMetrics(work, store);
+  return { live: !!clients, requests, read, linked, unlinked, missing, manual, notes };
 };
 
 export interface ManualReading {
@@ -321,8 +406,8 @@ export const linkPost = (work: string, id: string, idOrUrl: string): { ok: boole
   const items = readQueue(work);
   const item = items.find((i) => i.id === id);
   if (!item) return { ok: false, problems: [`không có bài ${id} trong hàng đợi`] };
-  const postId = item.platform === 'tiktok' ? tiktokId(idOrUrl) : idOrUrl.trim();
-  if (!postId) return { ok: false, problems: [`không đọc được id video TikTok từ "${idOrUrl}" (dán link https://www.tiktok.com/@tên/video/<số>)`] };
+  const postId = item.platform === 'tiktok' ? tiktokId(idOrUrl) : item.platform === 'shorts' ? youtubeId(idOrUrl) : idOrUrl.trim();
+  if (!postId) return { ok: false, problems: [item.platform === 'shorts' ? `không đọc được id YouTube từ "${idOrUrl}" (dán link https://youtube.com/shorts/<id>)` : `không đọc được id video TikTok từ "${idOrUrl}" (dán link https://www.tiktok.com/@tên/video/<số>)`] };
   const store = readMetrics(work);
   postOf(store, id).postId = postId;
   writeMetrics(work, store);

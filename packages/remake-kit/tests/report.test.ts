@@ -132,9 +132,10 @@ describe('the commands', () => {
     expect(await main(['metrics', 'fetch', '--dir', work], fetch.value)).toBe(0);
     expect(fetch.out.join('')).toContain('POST /v2/video/query/?fields=id,create_time,view_count,like_count,comment_count,share_count {"filters":{"video_ids":["7300000000000000001"]}}');
     const live = io();
-    live.value = { ...live.value, env: { RK_TIKTOK_TOKEN_FILE: join(work, 'none.json') } };
-    expect(await main(['metrics', 'fetch', '--live', '--dir', work], live.value)).toBe(1);
-    expect(live.err.join('')).toContain('RK_TIKTOK_ACCESS_TOKEN');
+    live.value = { ...live.value, env: { RK_TIKTOK_TOKEN_FILE: join(work, 'none.json'), RK_IG_TOKEN_FILE: join(work, 'none.json'), RK_YT_TOKEN_FILE: join(work, 'none.json') } };
+    // a platform without a token is skipped with a note, the others are still read
+    expect(await main(['metrics', 'fetch', '--live', '--dir', work], live.value)).toBe(0);
+    expect(live.out.join('')).toMatch(/tiktok: chưa có token TikTok: đặt RK_TIKTOK_ACCESS_TOKEN[\s\S]*bỏ qua tiktok-a-1/);
     const rep = io();
     expect(await main(['report', work], rep.value)).toBe(0);
     expect(rep.out.join('')).toContain(join(work, 'report', 'index.html'));
