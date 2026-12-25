@@ -19,6 +19,8 @@ import { formatSetup, setup } from './setup';
 import { readTemplate } from './template';
 import { VERSION } from './version';
 import { detectC2pa } from './c2pa';
+import { makeCard, speechText } from './card';
+import { addSources, fmtScore, radarCards, readRadar, top, weekOf, writeTop } from './radar';
 
 export interface Io {
   readonly out: (s: string) => void;
@@ -77,6 +79,14 @@ usage: rk <command> [options]
   report [work-dir] [--post BÀI] [--json]
                                   report/index.html (các bài cạnh nhau), report/<bài>.html (số liệu, biểu đồ lượt xem, so với
                                   video mẫu, cấu trúc: kiểu mở đầu, số cảnh, biến thể) và report/report.json
+  card <video|postbundle|work-dir> [--dir DIR] [--json]
+                                  thẻ phân tích nhanh từ bản đọc miễn phí trên máy: kiểu mở đầu, số cảnh, nhịp, chữ trên hình,
+                                  lời nói, độ khó, chi phí 3 mức; card.json + card.html (0 credits)
+  radar add <file.csv|links.txt|postbundle|folder>... [--niche N] [--followers N] [--at ISO] [--dir RADAR]
+  radar top [--niche N] [--week 2026-W52 | --days 7] [--limit 20] [--dir RADAR] [--json]
+  radar cards [--niche N] [--week ...] [--limit 5] [--dir RADAR]
+                                  radar xu hướng: điểm = lượt xem ÷ follower, tăng/ngày khi có hai lần đo; top theo ngách mỗi
+                                  tuần (top-<tuần>.html/.json); thẻ cho các video đứng đầu có file video trên máy
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
@@ -103,6 +113,8 @@ export const parseArgs = (argv: readonly string[]): { words: string[]; flags: Re
 };
 
 const opt = (v: string | true | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
+/** a decimal as Vietnamese readers write it */
+const vi = (n: number): string => String(n).replace('.', ',');
 
 export const main = async (argv: readonly string[], io: Io): Promise<number> => {
   const [cmd, ...rest] = argv;
@@ -416,6 +428,64 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     const r = writeReport(words[0] ?? '.', { post: opt(flags.post) });
     print(r, r.ok ? [`rk report: ${r.dir}/index.html`, ...(r.files ?? []).slice(2).map((f) => `  ${f}`), ...(r.report?.notes ?? []).map((n) => `- ${n}`)].join('\n') + '\n' : `rk report: ${r.error}\n`);
     return r.code;
+  }
+  if (cmd === 'card') {
+    const input = words[0];
+    if (!input) {
+      io.err('rk card: cần file video, postbundle.json (popost link parse) hoặc thư mục rk analyze đã đọc\n');
+      return 2;
+    }
+    const r = await makeCard(io.run, io.env, { input, dir: opt(flags.dir) });
+    const c = r.card;
+    print(r, r.ok && c
+      ? [
+          `rk card: ${r.dir}/card.html (${c.elapsedSeconds !== undefined ? vi(c.elapsedSeconds) : '?'} s, 0 credits)`,
+          `  mở đầu: ${c.hook.text ? `${c.hook.kind}: "${c.hook.text}"` : 'không có chữ'}`,
+          `  ${c.shots} cảnh, ${vi(c.seconds)} s, ${vi(c.pace.secondsPerShot)} s/cảnh, ${vi(c.pace.cutsPer10s)} lần cắt/10 s; ${c.text.lines} dòng chữ${c.text.position ? ` (${c.text.position})` : ''}; lời nói: ${speechText(c.speech)}`,
+          `  độ khó: ${c.difficulty.level} (${c.difficulty.reasons.join('; ')})`,
+          ...(c.cost ? [`  chi phí: 0 đồng ${c.cost.free} · tiết kiệm ${c.cost.budget} · cao cấp ${c.cost.premium} credits`] : []),
+        ].join('\n') + '\n'
+      : `rk card: ${r.error}\n`);
+    return r.code;
+  }
+  if (cmd === 'radar') {
+    const sub = words[0];
+    const dir = resolve(opt(flags.dir) ?? 'radar');
+    if (sub === 'add') {
+      const inputs = words.slice(1);
+      const followers = opt(flags.followers);
+      if (!inputs.length || (followers !== undefined && !/^\d[\d.,]*$/.test(followers))) {
+        io.err('rk radar add: cần ít nhất một file CSV, danh sách link, postbundle.json hoặc thư mục; --followers là số\n');
+        return 2;
+      }
+      const r = addSources(dir, inputs, { niche: opt(flags.niche), followers: followers ? Number(followers.replace(/[.,]/g, '')) : undefined, at: opt(flags.at) });
+      print(r, [`rk radar add: ${r.added} video mới, ${r.measured} lần đo${r.waiting ? `, ${r.waiting} link chưa có số liệu` : ''} (${dir}/radar.json)`, ...r.problems.map((p) => `  ${p}`)].join('\n') + '\n');
+      return r.problems.length && !r.measured && !r.added ? 1 : 0;
+    }
+    if (sub === 'top') {
+      const week = opt(flags.week);
+      const days = opt(flags.days);
+      if ((week && !/^\d{4}-W\d{2}$/.test(week)) || (days && !/^\d+$/.test(days))) {
+        io.err('rk radar top: --week dạng 2026-W52, --days là số ngày\n');
+        return 2;
+      }
+      const t = top(readRadar(dir), { niche: opt(flags.niche), week, days: days ? Number(days) : undefined, limit: opt(flags.limit) ? Number(opt(flags.limit)) : undefined });
+      const files = writeTop(dir, t, week ?? weekOf(new Date()));
+      print({ ...t, files }, [
+        `rk radar top: ${t.window.label} → ${files[0]}`,
+        ...t.niches.flatMap((n) => [`${n.niche}:`, ...n.ranked.map((r) => `  ${String(r.rank).padStart(2)}. ${fmtScore(r.score).padStart(6)}  ${new Intl.NumberFormat('vi-VN').format(r.views).padStart(11)} xem  ${(r.item.title ?? r.item.url ?? r.item.id).slice(0, 60)}`)]),
+        ...(t.niches.length ? [] : ['  chưa có video nào có số liệu trong khoảng này']),
+        ...(t.waiting ? [`  ${t.waiting} link chưa có số liệu: thêm CSV có lượt xem và follower, hoặc popost link parse (có phí) rồi rk radar add <thư mục>`] : []),
+      ].join('\n') + '\n');
+      return 0;
+    }
+    if (sub === 'cards') {
+      const r = await radarCards(io.run, io.env, dir, { niche: opt(flags.niche), week: opt(flags.week), days: opt(flags.days) ? Number(opt(flags.days)) : undefined, limit: opt(flags.limit) ? Number(opt(flags.limit)) : undefined });
+      print(r, [`rk radar cards: ${r.made.length} thẻ mới (0 credits)`, ...r.made.map((m) => `  ${m.dir}/card.html${m.seconds !== undefined ? ` (${m.seconds} s)` : ''}`), ...r.failed.map((f) => `  ${f.id}: ${f.error}`), ...(r.noVideo ? [`  ${r.noVideo} video đứng đầu chưa có file trên máy (chỉ có số liệu)`] : [])].join('\n') + '\n');
+      return r.failed.length ? 1 : 0;
+    }
+    io.err('rk radar: add, top hoặc cards\n');
+    return 2;
   }
   if (cmd === 'animatic') {
     const dir = resolve(words[0] ?? '.');
