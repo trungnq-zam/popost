@@ -68,12 +68,17 @@ export interface MakeOptions {
   readonly maxCredits?: number;
   readonly noWait?: boolean;
   readonly out?: string;
+  /**
+   * Only the free steps (rk batch prepare): the one message when clips are to be made, and when nothing is to be made
+   * (made before, or a plan of the free tier) stage 'ready' instead of the build.
+   */
+  readonly quoteOnly?: boolean;
 }
 
 export interface MakeResult {
   readonly ok: boolean;
   readonly code: number;
-  readonly stage: 'blocked' | 'requests' | 'inputs' | 'pending' | 'rendered' | 'failed';
+  readonly stage: 'blocked' | 'requests' | 'inputs' | 'pending' | 'ready' | 'rendered' | 'failed';
   readonly error?: string;
   readonly left?: readonly string[];
   readonly summary?: string;
@@ -81,6 +86,7 @@ export interface MakeResult {
   readonly credits?: number;
   /** items whose price is not known here (a generator of the user's own) */
   readonly unpriced?: number;
+  /** what this run spent on clips (popost's net figure for the call), on every result after the clips were sent */
   readonly chargedCredits?: number;
   readonly pending?: readonly string[];
   readonly video?: string;
@@ -225,6 +231,8 @@ export const make = async (run: Runner, env: NodeJS.ProcessEnv, o: MakeOptions):
   const genCmd = env.POPOST_GEN_CMD ?? [...popostCommand(env), 'video', 'generate'].join(' ');
   const genv: NodeJS.ProcessEnv = { ...env, POPOST_GEN_CMD: genCmd };
   const toMake = clips.filter((c) => !existsSync(join(project, c.file)) || isPlaceholder(project, c.file));
+  if (o.quoteOnly && o.confirm) return { ok: false, code: 2, stage: 'blocked', error: 'quoteOnly không đi cùng --confirm' };
+  let charged: number | undefined;
 
   if (toMake.length) {
     // stage 1: the requests
@@ -250,7 +258,7 @@ export const make = async (run: Runner, env: NodeJS.ProcessEnv, o: MakeOptions):
     const check = await run(['video', 'materials', requestsPath, '--out', project, '--template', template, '--check'], { env: genv, timeoutMs: 300_000 });
     if (check.code !== 0 || (isObj(check.json) && check.json.ok === false)) return { ok: false, code: 1, stage: 'requests', error: `popost video materials --check: ${lastLines(check.stdout || check.stderr, 6)}` };
 
-    if (o.agreed) {
+    if (o.agreed && !o.quoteOnly) {
       const conf = await run(['video', 'inputs', 'confirm', project, '--quote', o.agreed], { env: genv });
       if (conf.code !== 0) return { ok: false, code: 1, stage: 'inputs', error: `popost video inputs confirm: ${lastLines(conf.stdout || conf.stderr)}`, next: ['Chạy rk make (không --agreed) để dựng lại bảng duyệt rồi hỏi lại người dùng.'] };
     }
@@ -292,15 +300,25 @@ export const make = async (run: Runner, env: NodeJS.ProcessEnv, o: MakeOptions):
     if (o.noWait) args.push('--no-wait');
     const mat = await run(args, { env: genv, timeoutMs: 3_600_000 });
     const mj = isObj(mat.json) ? mat.json : {};
+    charged = typeof mj.chargedCredits === 'number' ? mj.chargedCredits : undefined;
+    const spent = charged === undefined ? {} : { chargedCredits: charged };
     if (mat.code === 4) {
       const pending = Array.isArray(mj.pending) ? mj.pending.map((p) => (isObj(p) ? String(p.file ?? JSON.stringify(p)) : String(p))) : [];
-      return { ok: false, code: 4, stage: 'pending', pending, chargedCredits: typeof mj.chargedCredits === 'number' ? mj.chargedCredits : undefined, next: ['Clip đang được sinh và đã trả tiền khi gửi. Chạy lại đúng lệnh này sau vài phút để lấy về; không tính tiền lần hai.'] };
+      return { ok: false, code: 4, stage: 'pending', pending, ...spent, next: ['Clip đang được sinh và đã trả tiền khi gửi. Chạy lại đúng lệnh này sau vài phút để lấy về; không tính tiền lần hai.'] };
     }
-    if (mat.code === 3) return { ok: false, code: 3, stage: 'inputs', error: 'popost cần xác nhận thêm trước khi sinh', summary: lastLines(mat.stdout, 8), next: ['Đọc "confirm" trong kết quả: chưa ghi nhận đồng ý đầu vào (rk make --agreed ...), giá vượt --max-credits, hoặc clip ngoài kế hoạch.'] };
-    if (mat.code !== 0) return { ok: false, code: 1, stage: 'failed', error: `popost video materials: ${lastLines(mat.stdout || mat.stderr, 6)}` };
+    if (mat.code === 3) return { ok: false, code: 3, stage: 'inputs', error: 'popost cần xác nhận thêm trước khi sinh', summary: lastLines(mat.stdout, 8), ...spent, next: ['Đọc "confirm" trong kết quả: chưa ghi nhận đồng ý đầu vào (rk make --agreed ...), giá vượt --max-credits, hoặc clip ngoài kế hoạch.'] };
+    if (mat.code !== 0) return { ok: false, code: 1, stage: 'failed', error: `popost video materials: ${lastLines(mat.stdout || mat.stderr, 6)}`, ...spent };
+  } else if (o.quoteOnly) {
+    return { ok: true, code: 0, stage: 'ready', credits: 0, next: ['Không còn clip nào cần sinh: rk make dựng và render, không tốn credits.'] };
   }
 
-  // the build: fill, the reference's own music when that is the plan, sound effects, preflight, render
+  const built = await build(run, genv, o, dir, project, template, fillPath);
+  return charged === undefined || built.chargedCredits !== undefined ? built : { ...built, chargedCredits: charged };
+};
+
+/** The build after the clips: fill, the reference's own music when that is the plan, sound effects, preflight, render. */
+const build = async (run: Runner, genv: NodeJS.ProcessEnv, o: MakeOptions, dir: string, project: string, template: string, fillPath: string): Promise<MakeResult> => {
+
   const filled = await run(['video', 'template', 'fill', template, '--fill', fillPath, '--out', project], { env: genv, timeoutMs: 900_000 });
   if (filled.code !== 0) return { ok: false, code: 1, stage: 'failed', error: `popost video template fill: ${lastLines(filled.stdout || filled.stderr, 6)}` };
   const fillNow = readJson(fillPath) as Json;
