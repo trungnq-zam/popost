@@ -306,9 +306,11 @@ export const top = (store: RadarStore, o: { niche?: string; week?: string; days?
   const from = span?.from ?? new Date(now.getTime() - (o.days ?? 7) * 86_400_000);
   const to = span?.to ?? now;
   const items = Object.values(store.items).filter((i) => i.measures.length && (!o.niche || i.niche === o.niche));
+  // a week ends before its next Monday; the days up to now include a reading taken this very millisecond
+  const end = span ? to.getTime() : to.getTime() + 1;
   const inWindow = items.filter((i) => {
     const t = Date.parse(i.publishedAt ?? (i.measures.at(-1) as Measure).at);
-    return t >= from.getTime() && t < to.getTime();
+    return t >= from.getTime() && t < end;
   });
   const niches = [...new Set(inWindow.map((i) => i.niche))].sort().map((niche) => {
     const list = inWindow.filter((i) => i.niche === niche).map((item) => {

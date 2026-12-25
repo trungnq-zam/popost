@@ -21,6 +21,7 @@ import { VERSION } from './version';
 import { detectC2pa } from './c2pa';
 import { makeCard, speechText } from './card';
 import { addSources, fmtScore, radarCards, readRadar, top, weekOf, writeTop } from './radar';
+import { newBatch, prepare, priceText, readBatch, runBatch, STAGE_TEXT, spentOf, stateText, writePage } from './batch';
 import { addFormat, formatsOf, GOAL, libraryDir, matchFormats, nameFormat, needsText, readLibrary, removeSample, signatureOfInput, templateForPlan, writeLibraryPage, type Signature } from './format';
 
 export interface Io {
@@ -97,6 +98,17 @@ usage: rk <command> [options]
                                   thư viện định dạng: gom template theo số cảnh, số dòng chữ, bố cục khung, kiểu hiện chữ; mỗi mẫu
                                   giữ video mẫu và remake mẫu; match so một video mới với thư viện (đọc trên máy, 0 credits);
                                   thư viện mặc định ~/.rk/formats (RK_FORMATS), trang index.html
+  batch new <thư mục lô> [<radar|top-*.json|danh sách.txt|thư mục|video>...] [--format ID --count N [--lib DIR]]
+            [--limit 10] [--niche N] [--tier free|budget|premium]
+  batch prepare <thư mục lô> [--lang vi]
+  batch status <thư mục lô> [--json]
+  batch run <thư mục lô> [--agreed "<lời người dùng>" [--per-video N]] [--confirm --budget N] [--every 120] [--hours 10] [--lang vi]
+                                  remake hàng loạt: mỗi video một thư mục items/<id>. prepare chạy mọi bước miễn phí, dừng ở chỗ agent
+                                  cần viết (bản đọc, fill.json, prompt) hoặc ở giá, và viết summary.md: MỘT tin duyệt cho cả lô.
+                                  run (có --confirm) lấy về clip đang sinh của lần trước, rồi chạy từng video khi phần đã duyệt còn
+                                  vừa trần (--budget, và số dư), xem lại clip đang sinh mỗi --every giây trong --hours giờ; --per-video:
+                                  mức tối đa mỗi video cho clip popost chưa biết giá (generator riêng); batch.json
+                                  ghi từng bước nên chạy lại là đi tiếp, không trả tiền hai lần; batch.html là trang theo dõi
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
@@ -598,6 +610,84 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
     }
     io.err('rk format: add, list, match, name hoặc remove\n');
     return 2;
+  }
+  if (cmd === 'batch') {
+    const sub = words[0];
+    const dir = words[1];
+    if (!sub || !['new', 'prepare', 'status', 'run'].includes(sub)) {
+      io.err('rk batch: new, prepare, status hoặc run\n');
+      return 2;
+    }
+    if (!dir) {
+      io.err(`rk batch ${sub}: cần thư mục lô\n`);
+      return 2;
+    }
+    const num = (name: string): number | undefined | null => {
+      const v = opt(flags[name]);
+      if (v === undefined) return flags[name] === true ? null : undefined;
+      return /^\d+(\.\d+)?$/.test(v) ? Number(v) : null;
+    };
+    if (sub === 'new') {
+      const tier = opt(flags.tier) ?? 'budget';
+      const [limit, count] = [num('limit'), num('count')];
+      if (!['free', 'budget', 'premium'].includes(tier) || limit === null || count === null || flags.format === true) {
+        io.err('rk batch new: --tier free|budget|premium, --limit và --count là số, --format <id định dạng>\n');
+        return 2;
+      }
+      const format = opt(flags.format);
+      const r = newBatch(dir, { from: words.slice(2), ...(format ? { format, count: count ?? 1, lib: libraryDir(io.env, opt(flags.lib)) } : {}), ...(limit !== undefined ? { limit } : {}), niche: opt(flags.niche), tier: tier as 'free' | 'budget' | 'premium' });
+      print(r, r.ok
+        ? [`rk batch new: thêm ${r.added.length} video, lô có ${r.total} video → ${resolve(dir)}/batch.json`, ...r.added.map((x) => `  ${x}`), ...r.skipped.map((x) => `  bỏ qua: ${x}`), `- rk batch prepare ${dir}: chạy mọi bước miễn phí (đọc video, lập kế hoạch, báo giá)`].join('\n') + '\n'
+        : [`rk batch new: ${r.error}`, ...r.skipped.map((x) => `  bỏ qua: ${x}`)].join('\n') + '\n');
+      return r.code;
+    }
+    if (sub === 'prepare') {
+      const r = await prepare(io.run, io.env, dir, { lang: opt(flags.lang) });
+      if ('error' in r) {
+        io.err(`rk batch prepare: ${r.error}\n`);
+        return 1;
+      }
+      print(r, [
+        `rk batch prepare: ${r.batch.items.length} video; ${r.priced} chờ duyệt (${r.total} credits${r.unpriced ? `, ${r.unpriced} video có clip chưa có giá` : ''}), ${r.agent} chờ agent viết`,
+        ...r.batch.items.map((i) => `  ${i.id.padEnd(30)} ${stateText(i)}${i.credits !== undefined && (i.stage === 'priced' || i.stage === 'ready') ? `, ${priceText(i)}` : ''}${i.note ? `\n      ${i.note}` : ''}${(i.left ?? []).slice(0, 3).map((l) => `\n      ${l}`).join('')}`),
+        `  tin duyệt: ${r.summary}`,
+        `  trang lô: ${r.page}`,
+        ...(r.priced ? [`- Gửi người dùng MỘT tin: nội dung summary.md (từng video, prompt, credits, ảnh đầu vào) và tổng ${r.total} credits; chưa tốn gì.`, `- Khi họ đồng ý: rk batch run ${dir} --agreed "<lời họ>"${r.unpriced ? ' --per-video <mức tối đa mỗi video họ đồng ý>' : ''} --confirm --budget <trần họ đồng ý>`] : []),
+        ...(r.agent ? [`- Video chờ agent: điền theo ghi chú (rk todo <thư mục>), rồi chạy lại rk batch prepare ${dir}`] : []),
+      ].join('\n') + '\n');
+      return r.priced ? 3 : r.agent ? 1 : 0;
+    }
+    if (sub === 'status') {
+      const b = readBatch(resolve(dir));
+      if (!b) {
+        io.err(`rk batch status: không có ${resolve(dir)}/batch.json\n`);
+        return 1;
+      }
+      const page = writePage(resolve(dir), b);
+      print({ ...b, spent: spentOf(b), page }, [
+        `rk batch status: ${b.items.length} video, đã tiêu ${spentOf(b)}${b.budget !== undefined ? ` / trần ${b.budget}` : ''} credits → ${page}`,
+        ...b.items.map((i) => `  ${i.id.padEnd(30)} ${stateText(i)}${i.credits !== undefined && !['rendered', 'running', 'pending'].includes(i.stage) ? `, ${priceText(i)}` : ''}${i.charged !== undefined ? `, đã tiêu ${i.charged}${i.uncertain ? '*' : ''}` : ''}${i.video ? `\n      ${i.video}` : ''}${i.note ? `\n      ${i.note}` : ''}`),
+      ].join('\n') + '\n');
+      return 0;
+    }
+    const [budget, every, hours, perVideo] = [num('budget'), num('every'), num('hours'), num('per-video')];
+    if (budget === null || every === null || hours === null || perVideo === null || flags.agreed === true) {
+      io.err('rk batch run: --budget, --per-video, --every, --hours là số; --agreed "<lời người dùng>"\n');
+      return 2;
+    }
+    const r = await runBatch(io.run, io.env, dir, { agreed: opt(flags.agreed), confirm: flags.confirm === true, ...(budget !== undefined ? { budget } : {}), ...(perVideo !== undefined ? { perVideo } : {}), ...(every !== undefined ? { every } : {}), ...(hours !== undefined ? { hours } : {}), lang: opt(flags.lang) });
+    const text = r.error
+      ? `rk batch run: ${r.error}\n`
+      : r.plan
+        ? [`rk batch run (chưa --confirm, không gửi gì): ${r.plan.length} video đã duyệt chờ chạy${r.budget !== undefined ? `, trần ${r.budget}` : ''}, đã tiêu ${r.spent}`, ...r.plan.map((x) => `  ${x.id.padEnd(30)} ${x.credits} credits${x.fits ? '' : '  (không vừa trần)'}`), ...r.unapproved.map((x) => `  ${x.padEnd(30)} chưa duyệt`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n'
+        : [
+            `rk batch run: ${r.rendered.length} đã render, ${r.pending.length} clip đang sinh, ${r.failed.length} dừng, ${r.overBudget.length} vượt trần; đã tiêu ${r.spent} / trần ${r.budget} credits${r.balance !== null && r.balance !== undefined ? ` (số dư lúc bắt đầu ${r.balance})` : ''}`,
+            ...(r.batch?.items ?? []).map((i) => `  ${i.id.padEnd(30)} ${STAGE_TEXT[i.stage]}${i.charged !== undefined ? `, đã tiêu ${i.charged}${i.uncertain ? '*' : ''}` : ''}${i.note ? `\n      ${i.note}` : ''}`),
+            `  trang lô: ${r.page}`,
+            ...(r.next ?? []).map((n) => `- ${n}`),
+          ].join('\n') + '\n';
+    print(r, text);
+    return r.code;
   }
   if (cmd === 'animatic') {
     const dir = resolve(words[0] ?? '.');

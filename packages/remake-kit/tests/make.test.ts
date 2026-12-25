@@ -119,6 +119,37 @@ describe('rk make, stage by stage', () => {
   });
 });
 
+describe('rk make for a batch', () => {
+  it('quoteOnly: stops at the price, and at "ready" when nothing is to be made, without building', async () => {
+    const dir = finishedPlan();
+    writeFileSync(join(dir, 'requests.json'), JSON.stringify([{ file: 'assets/clip-01.mp4', prompt: 'a hand sets a cup down' }]));
+    const calls: string[] = [];
+    const priced = await make(runner({ 'video inputs show': { code: 3 } }, calls), {}, { dir, quoteOnly: true, agreed: 'ignored here' });
+    expect(priced).toMatchObject({ code: 3, stage: 'inputs' });
+    expect(calls.some((c) => c.startsWith('video inputs confirm'))).toBe(false);
+    writeFileSync(join(dir, 'project/assets/clip-01.mp4'), 'made before');
+    const ready = await make(runner({}, calls), {}, { dir, quoteOnly: true });
+    expect(ready).toMatchObject({ ok: true, code: 0, stage: 'ready', credits: 0 });
+    expect(calls.some((c) => c.startsWith('video template fill') || c.startsWith('video render'))).toBe(false);
+    expect((await make(runner({}), {}, { dir, quoteOnly: true, confirm: true, maxCredits: 1 })).code).toBe(2);
+  });
+
+  it('says what the clips cost even when a later step stops (the batch counts it)', async () => {
+    const dir = finishedPlan();
+    writeFileSync(join(dir, 'requests.json'), JSON.stringify([{ file: 'assets/clip-01.mp4', prompt: 'a hand sets a cup down' }]));
+    const run: Runner = async (args) => {
+      if (args[1] === 'materials' && args.includes('--confirm')) {
+        writeFileSync(join(dir, 'project/assets/clip-01.mp4'), 'made');
+        return { code: 0, stdout: '', stderr: '', json: { ok: true, chargedCredits: 7.5 } };
+      }
+      if (args[1] === 'preflight') return { code: 1, stdout: '', stderr: '', json: { ok: false, problems: [{ level: 'error', at: 'scene', message: 'empty' }] } };
+      return { code: 0, stdout: '', stderr: '', json: { ok: true } };
+    };
+    const r = await make(run, {}, { dir, agreed: 'ok', confirm: true, maxCredits: 10 });
+    expect(r).toMatchObject({ stage: 'failed', chargedCredits: 7.5 });
+  });
+});
+
 const demo = join(packageRoot(), '../../skills/popost/references/video-examples/template-demo');
 const fakeGen = `node ${join(packageRoot(), 'adapters/gen-fake/gen-fake.mjs')}`;
 
