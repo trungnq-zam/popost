@@ -21,6 +21,7 @@ import { VERSION } from './version';
 import { detectC2pa } from './c2pa';
 import { makeCard, speechText } from './card';
 import { addSources, fmtScore, radarCards, readRadar, top, weekOf, writeTop } from './radar';
+import { addFormat, formatsOf, GOAL, libraryDir, matchFormats, nameFormat, needsText, readLibrary, removeSample, signatureOfInput, templateForPlan, writeLibraryPage, type Signature } from './format';
 
 export interface Io {
   readonly out: (s: string) => void;
@@ -43,8 +44,9 @@ usage: rk <command> [options]
                                   đọc video mẫu (chỉ phần miễn phí nếu không có --max-credits), viết bản nháp elements và ANALYZE.md
   todo [work-dir|ref-dir|file.json] [--json]
                                   chỗ còn giữ chỗ: TODO trong elements.json / fill.json, scene khởi đầu chưa thiết kế (exit 1 khi còn)
-  plan [work-dir] [--tier free|budget|premium] [--name N] [--template DIR] [--model ID] [--json]
-                                  từ bản đọc đã hoàn tất: template save, fill.draft.json, scene khởi đầu, PLAN.md (không tốn phí)
+  plan [work-dir] [--tier free|budget|premium] [--name N] [--template DIR | --format ID [--lib DIR]] [--model ID] [--json]
+                                  từ bản đọc đã hoàn tất: template save, fill.draft.json, scene khởi đầu, PLAN.md (không tốn phí);
+                                  --format: template của một định dạng trong thư viện, không cần video mẫu
   animatic [work-dir] [--template DIR] [--fill FILE] [--project DIR] [--out FILE] [--json]
                                   bản nháp trước khi có clip thật: clip giữ chỗ cho mọi footage còn thiếu, fill, render
   make [work-dir] [--lang vi] [--agreed "<lời người dùng>"] [--confirm --max-credits N] [--no-wait] [--out FILE] [--json]
@@ -87,6 +89,14 @@ usage: rk <command> [options]
   radar cards [--niche N] [--week ...] [--limit 5] [--dir RADAR]
                                   radar xu hướng: điểm = lượt xem ÷ follower, tăng/ngày khi có hai lần đo; top theo ngách mỗi
                                   tuần (top-<tuần>.html/.json); thẻ cho các video đứng đầu có file video trên máy
+  format add <work-dir|template-dir> [--name N] [--reference FILE|URL] [--remake FILE] [--lib DIR]
+  format list [--lib DIR] [--json]
+  format match <video|postbundle|work-dir|template-dir> [--limit 3] [--dir DIR] [--lib DIR] [--json]
+  format name <id> <tên> [--lib DIR]
+  format remove <mẫu> [--lib DIR]
+                                  thư viện định dạng: gom template theo số cảnh, số dòng chữ, bố cục khung, kiểu hiện chữ; mỗi mẫu
+                                  giữ video mẫu và remake mẫu; match so một video mới với thư viện (đọc trên máy, 0 credits);
+                                  thư viện mặc định ~/.rk/formats (RK_FORMATS), trang index.html
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
@@ -186,9 +196,25 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
       io.err('rk plan: --tier là free, budget hoặc premium\n');
       return 2;
     }
-    const r = await plan(io.run, io.env, { dir: words[0] ?? '.', tier: tier as Tier, name: opt(flags.name), template: opt(flags.template), model: opt(flags.model) });
+    const dir = words[0] ?? '.';
+    const formatRef = opt(flags.format);
+    if (flags.format === true || (formatRef && flags.template)) {
+      io.err('rk plan: --format <id> (rk format list), không dùng cùng --template\n');
+      return 2;
+    }
+    let format: { id: string; sample: string; key: string; name?: string } | undefined;
+    if (formatRef) {
+      const lib = libraryDir(io.env, opt(flags.lib));
+      const t = templateForPlan(lib, formatRef, resolve(dir));
+      if (!t.ok) {
+        io.err(`rk plan: ${t.error}\n`);
+        return 1;
+      }
+      format = { id: t.group.id, sample: t.sample.id, key: t.group.key, ...(t.group.name !== t.group.key ? { name: t.group.name } : {}) };
+    }
+    const r = await plan(io.run, io.env, { dir, tier: tier as Tier, name: opt(flags.name), template: format ? 'template' : opt(flags.template), model: opt(flags.model), ...(format ? { format } : {}) });
     const text = r.ok
-      ? [`rk plan: mức ${r.tier}, ${r.clips} clip, ${r.scenes} scene khởi đầu, ${r.captions} dòng chữ cần viết`, ...(r.files ?? []).map((f) => `  ${f}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n'
+      ? [`rk plan: mức ${r.tier}, ${r.clips} clip, ${r.scenes} scene khởi đầu, ${r.captions} dòng chữ cần viết`, ...(r.format ? [`  định dạng ${r.format.id} (${r.format.name ?? r.format.key}), mẫu ${r.format.sample}: template chép vào template/`] : []), ...(r.files ?? []).map((f) => `  ${f}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n'
       : [`rk plan: ${r.error}`, ...(r.left ?? []).map((l) => `  ${l}`), ...(r.next ?? []).map((n) => `- ${n}`)].join('\n') + '\n';
     print(r, text);
     return r.code;
@@ -485,6 +511,92 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
       return r.failed.length ? 1 : 0;
     }
     io.err('rk radar: add, top hoặc cards\n');
+    return 2;
+  }
+  if (cmd === 'format') {
+    const sub = words[0];
+    const lib = libraryDir(io.env, opt(flags.lib));
+    const sig = (s: Signature): string => `${s.shots} cảnh, ${vi(s.seconds)} s, ${vi(s.secondsPerShot)} s/cảnh; ${needsText(s.needs)}; ${s.lines} dòng chữ${s.position ? ` (${s.position})` : ''}${s.frame ? `; khung: ${s.frame}` : ''}${s.reveal ? `; chữ hiện: ${s.reveal}` : ''}; lời nói: ${speechText(s.speech)}`;
+    if (sub === 'add') {
+      const input = words[1];
+      if (!input) {
+        io.err('rk format add: cần thư mục remake (có template/) hoặc thư mục template (popost video template save)\n');
+        return 2;
+      }
+      const r = await addFormat(io.run, io.env, lib, input, { name: opt(flags.name), reference: opt(flags.reference), remake: opt(flags.remake) });
+      print(r, r.ok && r.sample && r.group
+        ? [
+            `rk format add: ${r.replaced ? 'cập nhật' : 'thêm'} mẫu ${r.sample.id} vào định dạng ${r.group.id} (${r.group.samples.length} mẫu)`,
+            `  ${r.group.name}`,
+            `  ${sig(r.sample.signature)}`,
+            `  video mẫu: ${r.sample.reference?.video ?? r.sample.reference?.url ?? 'chưa có'} · remake mẫu: ${r.sample.remake ?? 'chưa có'}`,
+            `  ${lib}/index.html`,
+            ...r.notes.map((n) => `- ${n}`),
+          ].join('\n') + '\n'
+        : `rk format add: ${r.error}\n`);
+      return r.code;
+    }
+    if (sub === 'list') {
+      const l = readLibrary(lib);
+      const groups = formatsOf(l);
+      const page = writeLibraryPage(lib);
+      print({ dir: lib, page, goal: GOAL, formats: groups }, [
+        `rk format list: ${groups.length} định dạng, ${Object.keys(l.samples).length} mẫu; ${groups.filter((g) => g.complete).length}/${GOAL} định dạng có đủ video mẫu và remake mẫu → ${page}`,
+        ...groups.flatMap((g) => [
+          `${g.id}  ${g.name}${g.complete ? '' : '  (thiếu video mẫu hoặc remake mẫu)'}`,
+          ...g.samples.map((s) => `    ${s.id}: ${s.name} · ${sig(s.signature)}`),
+        ]),
+        ...(groups.length ? [] : ['  thư viện trống: rk format add <thư mục remake>']),
+      ].join('\n') + '\n');
+      return 0;
+    }
+    if (sub === 'match') {
+      const input = words[1];
+      const limit = opt(flags.limit);
+      if (!input || (limit !== undefined && !/^\d+$/.test(limit))) {
+        io.err('rk format match: cần video, postbundle.json, thư mục rk analyze hoặc thư mục template; --limit là số\n');
+        return 2;
+      }
+      const s = await signatureOfInput(io.run, io.env, input, { dir: opt(flags.dir) });
+      if (!s.ok || !s.signature) {
+        print(s, `rk format match: ${s.error}\n`);
+        return s.code || 1;
+      }
+      const matches = matchFormats(readLibrary(lib), s.signature, limit ? Number(limit) : 3);
+      const best = matches[0];
+      const target = s.dir ?? '<thư mục mới>';
+      const next = best && best.verdict !== 'khác'
+        ? `rk plan <thư mục mới> --format ${best.sample.id}${best.verdict === 'gần giống' ? ' (rồi sửa phần khác trong PLAN.md và scene)' : ''}`
+        : s.dir ? `chưa có định dạng giống: đọc tiếp ${target} (ANALYZE.md), rk plan ${target}, rồi rk format add ${target}` : 'chưa có định dạng giống';
+      print({ ...s, matches, next }, [
+        `rk format match: ${sig(s.signature)}${s.signature.from === 'reading' ? ' (từ bản đọc miễn phí)' : ''}`,
+        ...matches.map((m) => `  ${String(Math.round(m.score * 100)).padStart(3)}%  ${m.verdict.padEnd(9)} ${m.group.id} ${m.group.name} · mẫu ${m.sample.id}${m.differences.length ? `\n        khác: ${m.differences.slice(0, 3).join('; ')}` : ''}`),
+        ...(matches.length ? [] : [`  thư viện ${lib} trống`]),
+        `- ${next}`,
+      ].join('\n') + '\n');
+      return 0;
+    }
+    if (sub === 'name') {
+      const [, ref, ...nameWords] = words;
+      if (!ref || !nameWords.length) {
+        io.err('rk format name: <id định dạng hoặc mẫu> <tên>\n');
+        return 2;
+      }
+      const g = nameFormat(lib, ref, nameWords.join(' '));
+      print(g ?? { error: 'not found' }, g ? `rk format name: ${g.id} → ${g.name}\n` : `rk format name: không có '${ref}' trong ${lib}\n`);
+      return g ? 0 : 1;
+    }
+    if (sub === 'remove') {
+      const id = words[1];
+      if (!id) {
+        io.err('rk format remove: <id mẫu>\n');
+        return 2;
+      }
+      const gone = removeSample(lib, id);
+      print({ removed: gone }, gone ? `rk format remove: đã bỏ mẫu ${id}\n` : `rk format remove: không có mẫu '${id}' trong ${lib}\n`);
+      return gone ? 0 : 1;
+    }
+    io.err('rk format: add, list, match, name hoặc remove\n');
     return 2;
   }
   if (cmd === 'animatic') {

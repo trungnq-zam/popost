@@ -42,6 +42,9 @@ export interface Structure {
   readonly variant?: string;
   readonly tier?: string;
   readonly clips?: number;
+  /** the format of the library the remake was planned from (rk plan --format): its id, and its name or key */
+  readonly format?: string;
+  readonly formatName?: string;
 }
 
 const firstCaption = (fill: Json | undefined): string | undefined => {
@@ -83,6 +86,7 @@ export const structureOf = (work: string, item: QueueItem): Structure => {
     ...(variant ? { variant } : {}),
     ...(typeof plan?.tier === 'string' ? { tier: plan.tier } : {}),
     ...(typeof plan?.clips === 'number' ? { clips: plan.clips } : {}),
+    ...(isObj(plan?.format) && typeof plan.format.id === 'string' ? { format: plan.format.id, formatName: String(plan.format.name ?? plan.format.key ?? plan.format.id) } : {}),
   };
 };
 
@@ -366,6 +370,7 @@ ${p.due ? `<p class="warn">Quá 24 giờ chưa có số mới: rk metrics fetch 
 <tr><th>Độ dài</th><td>${fmtSec(s.seconds)}</td><td>${fmtSec(rs.seconds)}</td></tr>
 <tr><th>Biến thể</th><td>${esc(s.variant ?? 'bản chính')}</td><td></td></tr>
 <tr><th>Mức chi phí · clip sinh</th><td>${esc(s.tier ?? '—')} · ${fmtNum(s.clips)}</td><td></td></tr>
+<tr><th>Định dạng</th><td>${s.format ? `${esc(s.formatName ?? s.format)} <span class="sub">${esc(s.format)}</span>` : '—'}</td><td></td></tr>
 </tbody></table>
 <p class="sub">Kiểu mở đầu đoán theo chữ (câu hỏi, con số, cảnh báo, hứa hẹn, khẳng định), chỉ để so các bản với nhau.</p>
 </div>

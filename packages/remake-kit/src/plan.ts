@@ -129,9 +129,10 @@ export const buildFillDraft = (tpl: TemplateInfo, rawShots: readonly unknown[], 
 
 const SOURCE: Record<PlanShot['source'], string> = { clip: 'clip AI', capture: 'quay màn hình', scene: 'scene (đồ hoạ)' };
 
-export const planMarkdown = (name: string, tier: Tier, tpl: TemplateInfo, d: FillDraft, slots: Slots, q: Quote | undefined, music: string[]): string => {
+export const planMarkdown = (name: string, tier: Tier, tpl: TemplateInfo, d: FillDraft, slots: Slots, q: Quote | undefined, music: string[], format?: PlanFormat): string => {
   const out: string[] = [`# Kế hoạch remake: ${name} (mức ${tier})`, ''];
   out.push(`${tpl.shots.length} cảnh, ${(tpl.frames / tpl.canvas.fps).toFixed(2)} s, ${tpl.canvas.width}×${tpl.canvas.height}. Bản nháp fill: \`fill.draft.json\`.`, '');
+  if (format) out.push(`Định dạng: ${format.name ?? format.key} (\`${format.id}\`, mẫu \`${format.sample}\`): template lấy từ thư viện, không đọc lại video mẫu.`, '');
   out.push('## Cảnh', '', '| Cảnh | Giây | Nguồn hình | File | Bố cục (từ bản đọc) |', '| --- | --- | --- | --- | --- |');
   for (const s of d.shots) out.push(`| ${s.index + 1} | ${s.seconds.toFixed(2)} | ${SOURCE[s.source]} | \`${s.file}\` | ${(s.layout ?? '').replace(/\|/g, '/')} |`);
   if (d.clips.length) {
@@ -165,6 +166,15 @@ export interface PlanOptions {
   /** use this saved template; skips the reading checks and the save */
   readonly template?: string;
   readonly model?: string;
+  /** the format of the library the template came from (rk plan --format): kept in plan.json for the report and the learning loop */
+  readonly format?: PlanFormat;
+}
+
+export interface PlanFormat {
+  readonly id: string;
+  readonly sample: string;
+  readonly key: string;
+  readonly name?: string;
 }
 
 export interface PlanResult {
@@ -177,6 +187,7 @@ export interface PlanResult {
   readonly clips?: number;
   readonly captions?: number;
   readonly scenes?: number;
+  readonly format?: PlanFormat;
   readonly next?: readonly string[];
 }
 
@@ -260,7 +271,7 @@ export const plan = async (run: Runner, env: NodeJS.ProcessEnv, o: PlanOptions):
     q = quote(tpl, parsed, { model: model.id, balance: acc && typeof acc.balance === 'number' ? acc.balance : null });
   }
   const name = o.name ?? (isObj(rawTemplate) && typeof rawTemplate.name === 'string' ? rawTemplate.name : 'remake');
-  writeFileSync(join(dir, 'PLAN.md'), planMarkdown(name, tier, tpl, draft, slots, q, music));
+  writeFileSync(join(dir, 'PLAN.md'), planMarkdown(name, tier, tpl, draft, slots, q, music, o.format));
   const result: PlanResult = {
     ok: true,
     code: 0,
@@ -269,6 +280,7 @@ export const plan = async (run: Runner, env: NodeJS.ProcessEnv, o: PlanOptions):
     clips: draft.clips.length,
     captions: slots.captions.length,
     scenes: draft.scenes.length,
+    ...(o.format ? { format: o.format } : {}),
     next: [`Đọc ${join(dir, 'PLAN.md')}.`, 'Xem bản nháp ngay: rk animatic --fill fill.draft.json', 'Thay các TODO, lưu thành fill.json, rk todo . phải sạch.'],
   };
   writeFileSync(join(dir, 'plan.json'), JSON.stringify({ ...result, clipFiles: draft.clips, shots: draft.shots.map(({ fill: _f, ...s }) => s) }, null, 2));

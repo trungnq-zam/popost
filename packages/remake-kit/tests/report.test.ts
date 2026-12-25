@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { main, type Io } from '../src/main';
@@ -67,6 +67,14 @@ describe('rk report', () => {
     expect(b?.due).toBe(true);
     expect(b?.day7).toBeUndefined();
     expect(r.notes.some((n) => n.includes('tiktok-hook-b-2'))).toBe(true);
+  });
+
+  it('names the format a remake was planned from (rk plan --format), for the learning loop', () => {
+    const { work } = weekOld();
+    writeFileSync(join(work, 'plan.json'), JSON.stringify({ ok: true, tier: 'free', clips: 0, format: { id: 'f-c07a93', sample: 'muse-1-e634', key: '7–10 cảnh · 6–9 dòng · khung trong · hiệu ứng riêng', name: 'Quảng cáo <app>' } }));
+    expect(buildReport(work, new Date(after(7, 3))).posts[0]?.structure).toMatchObject({ tier: 'free', format: 'f-c07a93', formatName: 'Quảng cáo <app>' });
+    writeReport(work, { now: new Date(after(7, 3)) });
+    expect(readFileSync(join(work, 'report', 'tiktok-muse-1.html'), 'utf8')).toContain('<tr><th>Định dạng</th><td>Quảng cáo &lt;app&gt; <span class="sub">f-c07a93</span>');
   });
 
   it('writes self-contained pages: the index, one page per post, report.json', () => {
