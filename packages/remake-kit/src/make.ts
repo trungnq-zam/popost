@@ -73,6 +73,8 @@ export interface MakeOptions {
    * (made before, or a plan of the free tier) stage 'ready' instead of the build.
    */
   readonly quoteOnly?: boolean;
+  /** more flags for popost video template fill (rk localize: --speak, and the price of a popost voice) */
+  readonly fillArgs?: readonly string[];
 }
 
 export interface MakeResult {
@@ -316,10 +318,22 @@ export const make = async (run: Runner, env: NodeJS.ProcessEnv, o: MakeOptions):
   return charged === undefined || built.chargedCredits !== undefined ? built : { ...built, chargedCredits: charged };
 };
 
+/**
+ * The build of a project whose footage is all there (rk localize: a copy of a finished remake with other words), from
+ * the work folder `dir` (its reading and reference), into `project`, rendered to `out`.
+ */
+export const buildProject = async (run: Runner, env: NodeJS.ProcessEnv, o: { dir: string; project: string; fill: string; out: string; fillArgs?: readonly string[] }): Promise<MakeResult> => {
+  const genv: NodeJS.ProcessEnv = { ...env, POPOST_GEN_CMD: env.POPOST_GEN_CMD ?? [...popostCommand(env), 'video', 'generate'].join(' ') };
+  const dir = resolve(o.dir);
+  return build(run, genv, { dir, out: resolve(o.out), ...(o.fillArgs ? { fillArgs: o.fillArgs } : {}) }, dir, resolve(o.project), join(dir, 'template'), resolve(o.fill));
+};
+
 /** The build after the clips: fill, the reference's own music when that is the plan, sound effects, preflight, render. */
 const build = async (run: Runner, genv: NodeJS.ProcessEnv, o: MakeOptions, dir: string, project: string, template: string, fillPath: string): Promise<MakeResult> => {
 
-  const filled = await run(['video', 'template', 'fill', template, '--fill', fillPath, '--out', project], { env: genv, timeoutMs: 900_000 });
+  const fillArgs = o.fillArgs ?? [];
+  const filled = await run(['video', 'template', 'fill', template, '--fill', fillPath, '--out', project, ...fillArgs], { env: genv, timeoutMs: 900_000 });
+  if (filled.code === 3) return { ok: false, code: 3, stage: 'inputs', error: 'popost video template fill cần đồng ý giá (giọng popost.ai)', summary: lastLines(filled.stdout, 8), next: ['Báo người dùng giá giọng đọc trong kết quả; khi họ đồng ý: chạy lại với --confirm --max-credits N.'] };
   if (filled.code !== 0) return { ok: false, code: 1, stage: 'failed', error: `popost video template fill: ${lastLines(filled.stdout || filled.stderr, 6)}` };
   const fillNow = readJson(fillPath) as Json;
   const reading = join(dir, 'ref');
@@ -332,7 +346,7 @@ const build = async (run: Runner, genv: NodeJS.ProcessEnv, o: MakeOptions, dir: 
       if (snd.code === 0) {
         fillNow.sound = 'assets/reference.wav';
         writeFileSync(fillPath, JSON.stringify(fillNow, null, 2));
-        const again = await run(['video', 'template', 'fill', template, '--fill', fillPath, '--out', project], { env: genv, timeoutMs: 900_000 });
+        const again = await run(['video', 'template', 'fill', template, '--fill', fillPath, '--out', project, ...fillArgs], { env: genv, timeoutMs: 900_000 });
         if (again.code !== 0) return { ok: false, code: 1, stage: 'failed', error: `popost video template fill (with the music): ${lastLines(again.stdout || again.stderr, 6)}` };
       }
     }

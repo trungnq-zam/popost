@@ -152,6 +152,18 @@ export interface ExportOptions {
   readonly c2pa?: boolean;
   /** runs c2patool (tests pass a stand-in) */
   readonly exec?: Exec;
+  /** the project the video was rendered from (default: <dir>/project; rk localize: the language's own) */
+  readonly project?: string;
+  /** the post's own words (default: <dir>/post.json when there is one): title, description, hashtags */
+  readonly post?: Post;
+  /** words of the original language that must not be on screen any more (rk localize) */
+  readonly sourceWords?: { readonly lang: string; readonly words: readonly string[] };
+}
+
+export interface Post {
+  readonly title?: string;
+  readonly description?: string;
+  readonly hashtags?: string;
 }
 
 export interface PlatformResult {
@@ -175,7 +187,9 @@ export const exportVideo = async (run: Runner, env: NodeJS.ProcessEnv, o: Export
   const video = resolve(o.video);
   if (!existsSync(video)) return { ok: false, code: 2, error: `không có file ${video}` };
   const dir = resolve(o.dir ?? resolve(video, '..'));
-  const project = join(dir, 'project');
+  const project = resolve(o.project ?? join(dir, 'project'));
+  const postFile = join(dir, 'post.json');
+  const post: Post | undefined = o.post ?? (existsSync(postFile) ? (readJson(postFile) as Post) : undefined);
   const probe = await run(['video', 'probe', video], { env });
   const p = isObj(probe.json) ? probe.json : {};
   if (probe.code !== 0 || p.ok !== true) return { ok: false, code: 1, error: `popost video probe: ${probe.stdout.trim() || probe.stderr.trim()}` };
@@ -240,6 +254,10 @@ export const exportVideo = async (run: Runner, env: NodeJS.ProcessEnv, o: Export
     const left = leftoverWords(cues, referenceWords(existsSync(refText) ? readJson(refText) : undefined, existsSync(elements) ? readJson(elements) : undefined));
     if (left.length) shared.push({ level: 'warning', id: 'leftover-text', message: `chữ của video mẫu còn trên màn hình: ${left.join(', ')} (thương hiệu hoặc câu cũ)` });
   }
+  if (cues.length && o.sourceWords?.words.length) {
+    const left = leftoverWords(cues, new Set(o.sourceWords.words.map((w) => w.toLowerCase())));
+    if (left.length) shared.push({ level: 'warning', id: 'untranslated', message: `chữ của bản gốc (${o.sourceWords.lang}) còn trên màn hình: ${left.join(', ')} (chưa dịch trong scene, dòng chữ, hay nằm trong cảnh quay màn hình)` });
+  }
 
   const srt = existsSync(join(project, 'video.json')) ? srtFromProject(readJson(join(project, 'video.json'))) : '';
   const outRoot = resolve(o.out ?? join(dir, 'export'));
@@ -266,7 +284,7 @@ export const exportVideo = async (run: Runner, env: NodeJS.ProcessEnv, o: Export
       files.push('captions.srt');
     }
     const all = [...shared, ...checks];
-    writeFileSync(join(folder, 'post.md'), postMarkdown(preset, all, seconds));
+    writeFileSync(join(folder, 'post.md'), postMarkdown(preset, all, seconds, post));
     files.push('post.md');
     writeFileSync(join(folder, 'checks.json'), JSON.stringify({ platform: preset.id, video: { width, height, fps, seconds }, safe: o.safe ?? preset.safe, checks: all, ...(c2pa ? { c2pa } : {}) }, null, 2));
     files.push('checks.json');
@@ -276,7 +294,7 @@ export const exportVideo = async (run: Runner, env: NodeJS.ProcessEnv, o: Export
   return { ok: !errors, code: errors ? 1 : 0, video: { width, height, fps, seconds }, platforms: results, shared, ...(c2pa ? { c2pa } : {}) };
 };
 
-export const postMarkdown = (preset: Preset, checks: readonly Check[], seconds: number): string => {
+export const postMarkdown = (preset: Preset, checks: readonly Check[], seconds: number, post?: Post): string => {
   const mark = (l: Level) => (l === 'error' ? 'LỖI' : l === 'warning' ? 'cần xem' : 'ghi chú');
   return [
     `# Đăng lên ${preset.label}`,
@@ -285,9 +303,9 @@ export const postMarkdown = (preset: Preset, checks: readonly Check[], seconds: 
     '',
     '## Nội dung bài đăng',
     '',
-    '- Tiêu đề / dòng đầu: TODO',
-    '- Mô tả: TODO',
-    '- Hashtag: TODO',
+    `- Tiêu đề / dòng đầu: ${post?.title?.trim() || 'TODO'}`,
+    `- Mô tả: ${post?.description?.trim() || 'TODO'}`,
+    `- Hashtag: ${post?.hashtags?.trim() || 'TODO'}`,
     '- Ảnh bìa: cover.jpg (đổi bằng rk export --cover <giây>)',
     '',
     '## Kiểm tra',

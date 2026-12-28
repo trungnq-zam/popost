@@ -21,8 +21,12 @@ guard let listData = FileManager.default.contents(atPath: args[1]),
   let list = try? JSONSerialization.jsonObject(with: listData) as? [[String: Any]]
 else { fail("cannot read \(args[1])") }
 
-// Vietnamese first (the toolkit's main market), then English; only languages this macOS supports are asked for.
-let wanted = ["vi-VN", "en-US"]
+// Vietnamese first (the toolkit's main market), then English; RK_OCR_LANGS (Vision codes, comma separated, such as
+// "zh-Hans,en-US") replaces them, as rk localize does for a version in another language. Only languages this macOS
+// supports are asked for.
+let fromEnv = (ProcessInfo.processInfo.environment["RK_OCR_LANGS"] ?? "")
+  .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+let wanted = fromEnv.isEmpty ? ["vi-VN", "en-US"] : fromEnv
 
 var out: [[String: Any]] = []
 for item in list {

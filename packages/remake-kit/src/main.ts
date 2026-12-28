@@ -21,6 +21,7 @@ import { VERSION } from './version';
 import { detectC2pa } from './c2pa';
 import { makeCard, speechText } from './card';
 import { addSources, fmtScore, radarCards, readRadar, top, weekOf, writeTop } from './radar';
+import { langName, localize } from './localize';
 import { newBatch, prepare, priceText, readBatch, runBatch, STAGE_TEXT, spentOf, stateText, writePage } from './batch';
 import { addFormat, formatsOf, GOAL, libraryDir, matchFormats, nameFormat, needsText, readLibrary, removeSample, signatureOfInput, templateForPlan, writeLibraryPage, type Signature } from './format';
 
@@ -109,13 +110,20 @@ usage: rk <command> [options]
                                   vừa trần (--budget, và số dư), xem lại clip đang sinh mỗi --every giây trong --hours giờ; --per-video:
                                   mức tối đa mỗi video cho clip popost chưa biết giá (generator riêng); batch.json
                                   ghi từng bước nên chạy lại là đi tiếp, không trả tiền hai lần; batch.html là trang theo dõi
+  localize [work-dir] --lang en,zh [--from vi] [--speak [--voice en=TÊN,zh=TÊN] [--voice-asked "<lời người dùng>"]]
+           [--confirm --max-credits N] [--no-export] [--json]
+                                  một remake đã xong ra nhiều ngôn ngữ, dùng lại mọi clip: mọi dòng chữ (caption, lời dẫn, thanh mục,
+                                  chữ trên cảnh, chữ trong scene, tiêu đề và hashtag của post.json) vào localize/strings.json, mỗi
+                                  ngôn ngữ một cột TODO cho agent dịch, kèm số ký tự tối đa; cột dịch xong thì dựng localize/<lang>/:
+                                  fill, scene đã dịch, lồng tiếng khi remake có giọng đọc, render remake.<lang>.mp4, rk export từng
+                                  nền tảng (phụ đề, post.md bằng ngôn ngữ đó, kiểm chữ gốc còn sót); localize/index.html đặt các bản cạnh nhau
   --version                       phiên bản rk
 
 Biến môi trường: RK_POPOST (lệnh popost, mặc định "popost"), RK_PROFILE (profile popost, ví dụ claude-code).
 `;
 
 /** Flags that take no value. */
-const BOOLEAN_FLAGS = ['--json', '--yes', '--confirm', '--no-wait', '--live', '--no-c2pa', '--ai-label'];
+const BOOLEAN_FLAGS = ['--json', '--yes', '--confirm', '--no-wait', '--live', '--no-c2pa', '--ai-label', '--speak', '--no-export'];
 
 /** --name value pairs and bare words of argv. */
 export const parseArgs = (argv: readonly string[]): { words: string[]; flags: Record<string, string | true> } => {
@@ -686,6 +694,45 @@ export const main = async (argv: readonly string[], io: Io): Promise<number> => 
             `  trang lô: ${r.page}`,
             ...(r.next ?? []).map((n) => `- ${n}`),
           ].join('\n') + '\n';
+    print(r, text);
+    return r.code;
+  }
+  if (cmd === 'localize') {
+    const langs = opt(flags.lang);
+    const max = opt(flags['max-credits']);
+    const voiceFlag = opt(flags.voice);
+    const voices = voiceFlag ? Object.fromEntries(voiceFlag.split(',').map((p) => p.split('=')).filter((p) => p.length === 2 && p[0] && p[1]).map(([l, v]) => [(l as string).trim().toLowerCase(), (v as string).trim()])) : {};
+    if (!langs || (max !== undefined && !/^\d+(\.\d+)?$/.test(max)) || (voiceFlag && !Object.keys(voices).length) || flags.from === true) {
+      io.err('rk localize: --lang en,zh (mã ngôn ngữ), --from vi, --voice en=TÊN,zh=TÊN, --max-credits là số\n');
+      return 2;
+    }
+    const r = await localize(io.run, io.env, {
+      dir: words[0] ?? '.',
+      langs: langs.split(','),
+      from: opt(flags.from),
+      speak: flags.speak === true,
+      voices,
+      ...(opt(flags['voice-asked']) ? { voiceAsked: opt(flags['voice-asked']) } : {}),
+      confirm: flags.confirm === true,
+      ...(max !== undefined ? { maxCredits: Number(max) } : {}),
+      export: flags['no-export'] !== true,
+    });
+    const stage = { translate: 'chờ dịch', rendered: 'đã dựng', price: 'chờ đồng ý giá giọng', failed: 'dừng' } as const;
+    const text = r.error
+      ? `rk localize: ${r.error}\n`
+      : [
+          `rk localize: ${r.strings} dòng chữ → ${r.sheet}`,
+          ...r.langs.flatMap((l) => [
+            `  ${langName(l.lang)} (${l.lang}): ${stage[l.stage]}${l.stage === 'translate' ? `, còn ${l.left?.length} dòng` : ''}${l.video ? ` → ${l.video}` : ''}${l.scenes ? `, ${l.scenes} chữ trong scene đã thay` : ''}${l.footage?.length ? `, ${l.footage.length} file cảnh quay riêng` : ''}`,
+            ...(l.error ? [`      ${l.error}`] : []),
+            ...(l.long ?? []).map((x) => `      dài: ${x}`),
+            ...(l.warnings ?? []).map((x) => `      xem: ${x}`),
+            ...(l.stage === 'failed' ? (l.left ?? []).slice(0, 5).map((x) => `      ${x}`) : []),
+          ]),
+          ...(r.page ? [`  trang so sánh: ${r.page}`] : []),
+          ...r.notes.map((n) => `- ${n}`),
+          ...r.next.map((n) => `- ${n}`),
+        ].join('\n') + '\n';
     print(r, text);
     return r.code;
   }
